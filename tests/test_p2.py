@@ -1,42 +1,15 @@
+import copy
 import urllib.parse
 
-import pytest
+import responses
+
+from conftest import load
 
 CUR = 'https://example.org/jk/api/cur-p2'
 MAN = 'https://example.org/iiif/p2/manifest.json'
 C1 = 'https://example.org/iiif/p2/canvas/1'
 
-# canvasindexer/crawler/crawler.py:699-772 `process_curation_create` sets
-# `top_cur_db`/`top_term`/`top_term_db_id`/`top_actor` inside the loop
-# `for cur_md in cur_dict.get('metadata', []) + [cfg.e_term()]:` and then uses
-# those (post-loop) variables, still holding whatever the *last* iteration
-# assigned, when it calls `index_canvases_in_cur_selection` to enhance a
-# Curation search-result row with a canvas thumbnail. Because `cfg.e_term()`
-# is always appended last, the thumbnail is written onto the "<empty>"-term
-# Curation row, never onto the row created for a real metadata value (here,
-# the "テーマ"="花" row). Confirmed by direct DB inspection after a crawl:
-# the Curation row associated with Term('花') has `curationThumbnail: null`;
-# only the row associated with Term('<empty>') has the thumbnail set. This is
-# a pre-existing, SQLAlchemy-version-independent Python scoping bug (dates to
-# commit dc405cc, "introduce <empty> term associated with all docs"), not
-# something touched or introduced by the Task 1.2 SQLAlchemy 2.0 join fix.
-# Out of scope for Task 1.2 (brief only covers views.py:73, views.py:235,
-# crawler.py:9); flagged to the task owner rather than "fixed" by changing
-# this assertion.
-@pytest.mark.xfail(
-    strict=True,
-    reason=("pre-existing bug (independent of the Task 1.2 SQLAlchemy 2.0 "
-            "join fix): canvasindexer/crawler/crawler.py "
-            "process_curation_create's top_cur_db/top_term/top_term_db_id/"
-            "top_actor are loop variables from `for cur_md in "
-            "cur_dict.get('metadata', []) + [cfg.e_term()]:`, used after the "
-            "loop with whatever the *last* iteration (always cfg.e_term()) "
-            "assigned. So enhance_top_meta_curation_doc() only ever writes "
-            "the canvas thumbnail onto the '<empty>'-term Curation row, "
-            "never onto the row for a real metadata value like the "
-            "'テーマ'='花' one this test searches for; its "
-            "curationThumbnail stays None. Confirmed by direct DB "
-            "inspection post-crawl. See task-1.2-report.md."))
+
 def test_curation_search_top_level_metadata(ci):
     ci.crawl([[('Create', CUR)]])
     res = ci.api(select='curation', **{'from': 'curation'}, where='花')
@@ -111,3 +84,45 @@ def test_debug_index_keyword_filter(ci):
     resp = ci.client.post('/', data={'q': 'face'})
     assert resp.status_code == 200
     assert b'image2/img1/100,200,300,400' in resp.data
+
+
+def test_canvas_search_from_curation_metadata(ci):
+    ci.crawl([[('Create', CUR)]])
+    res = ci.api(select='canvas', **{'from': 'curation'}, where='花')
+    assert res['total'] == 1
+    r = res['results'][0]
+    assert r['canvasId'] == C1
+
+
+def test_curation_thumbnail_uses_first_range(ci):
+    doc = copy.deepcopy(load('curations/cur_p2.json'))
+    doc['selections'].append({
+        '@id': 'https://example.org/jk/api/cur-p2/range2',
+        '@type': 'sc:Range', 'label': 'Second range',
+        'members': [{
+            '@id': 'https://example.org/iiif/p3/canvas/1#xywh=1,2,3,4',
+            '@type': 'sc:Canvas', 'label': 'wing crop',
+            'metadata': [{'label': 'tag', 'value': 'wing'}]}],
+        'within': {'@id': 'https://example.org/iiif/p3/manifest.json',
+                  '@type': 'sc:Manifest'}})
+    ci.rsps.upsert(responses.GET, CUR, json=doc)
+    ci.crawl([[('Create', CUR)]])
+    res = ci.api(select='curation', **{'from': 'curation'}, where='花')
+    assert res['total'] == 1
+    r = res['results'][0]
+    assert r['curationThumbnail'].startswith(
+        'https://example.org/iiif/image2/img1/')
+
+
+def test_all_top_level_terms_get_thumbnail(ci):
+    doc = copy.deepcopy(load('curations/cur_p2.json'))
+    doc['metadata'] = [{'label': 'テーマ', 'value': '花'},
+                       {'label': '作者', 'value': '北斎'}]
+    ci.rsps.upsert(responses.GET, CUR, json=doc)
+    ci.crawl([[('Create', CUR)]])
+    for where in ('花', '北斎'):
+        res = ci.api(select='curation', **{'from': 'curation'}, where=where)
+        assert res['total'] == 1
+        r = res['results'][0]
+        assert r['curationThumbnail'].startswith(
+            'https://example.org/iiif/image2/img1/')

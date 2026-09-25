@@ -485,13 +485,9 @@ def index_canvases_in_cur_selection(lo,
                                     cur,
                                     man,
                                     canvases,
-                                    found_top_metadata,
-                                    top_cur_db,
-                                    top_doc_has_thumbnail,
+                                    top_entries,
                                     top_cur_doc,
-                                    top_term,
-                                    top_term_db_id,
-                                    top_actor):
+                                    top_state):
     """ Iterate over a list of Canvases in one of the ranges of a Curation, and
         write the resulting index entries into the DB.
     """
@@ -544,26 +540,28 @@ def index_canvases_in_cur_selection(lo,
             db.session.add(can_db)
             db.session.flush()
         # still curation metadata
-        if found_top_metadata and top_cur_db and \
-                not top_doc_has_thumbnail:
-            # enhance (cur metadata-) cur
-            log(('enhancing curation {} search result (thumbnail, etc.)'
-                ).format(top_cur_db.curation_uri))
+        if top_entries and not top_state['done']:
+            # enhance (cur metadata-) cur, once, for every top-level term
+            # whose Curation row was created in this call
+            log('enhancing curation search result (thumbnail, etc.)')
             enhance_top_meta_curation_doc(top_cur_doc, can_doc)
-            top_cur_db.json_string = json.dumps(top_cur_doc)
-            top_doc_has_thumbnail = True
-            # can assoc
-            tcaa_key = (lo['term_tup_dict'][top_term],
-                        lo['canvas_uri_dict'][can_uri])
-            if tcaa_key not in lo['term_can_assoc_list']:
-                log('associating top term {} with  canvas {}'.format(top_term,
-                                                                     can_uri))
-                lo['term_can_assoc_list'].append(tcaa_key)
-                assoc = TermCanvasAssoc(term_id=top_term_db_id,
-                                        canvas_id=can_db_id,
-                                        metadata_type='curation',
-                                        actor=top_actor)
-                db.session.add(assoc)
+            for entry in top_entries:
+                entry_term, entry_term_db_id, entry_cur_db, entry_actor = entry
+                if entry_cur_db is not None:
+                    entry_cur_db.json_string = json.dumps(top_cur_doc)
+                # can assoc
+                tcaa_key = (lo['term_tup_dict'][entry_term],
+                            lo['canvas_uri_dict'][can_uri])
+                if tcaa_key not in lo['term_can_assoc_list']:
+                    log('associating top term {} with  canvas {}'.format(
+                        entry_term, can_uri))
+                    lo['term_can_assoc_list'].append(tcaa_key)
+                    assoc = TermCanvasAssoc(term_id=entry_term_db_id,
+                                            canvas_id=can_db_id,
+                                            metadata_type='curation',
+                                            actor=entry_actor)
+                    db.session.add(assoc)
+            top_state['done'] = True
 
         # canvas metadata
         log('going through canvas level metadata')
@@ -637,7 +635,7 @@ def process_curation_create(lo, cp_map, activity):
     log('retrieving curation {}'.format(activity['object']['@id']))
     cur_dict = get_referenced(activity, 'object')
     top_cur_doc = build_curation_doc(cur_dict, activity)
-    found_top_metadata = False
+    top_entries = []
     log('going through top level metadata')
     # curation metadata
     for cur_md in cur_dict.get('metadata', []) + [cfg.e_term()]:
@@ -686,9 +684,12 @@ def process_curation_create(lo, cp_map, activity):
             db.session.add(assoc)
             db.session.flush()
             lo['term_cur_assoc_list'].append(tcua_key)
-        found_top_metadata = True
+        # one entry per top-level term (including the e_term); top_cur_db is
+        # None when the Curation row already existed (lookup hit), in which
+        # case that row must not be re-written below
+        top_entries.append((top_term, top_term_db_id, top_cur_db, top_actor))
 
-    top_doc_has_thumbnail = False
+    top_state = {'done': False}
     log('entering ranges')
     for ran in cur_dict.get('selections', []):
         # Manifest is the same for all Canvases ahead, so get it now
@@ -706,13 +707,9 @@ def process_curation_create(lo, cp_map, activity):
                                                 cur_dict,
                                                 man,
                                                 canvases,
-                                                found_top_metadata,
-                                                top_cur_db,
-                                                top_doc_has_thumbnail,
+                                                top_entries,
                                                 top_cur_doc,
-                                                top_term,
-                                                top_term_db_id,
-                                                top_actor)
+                                                top_state)
         log('done')
     return new_canvases
 
