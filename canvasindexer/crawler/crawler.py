@@ -1,7 +1,6 @@
 import datetime
 import dateutil.parser
 import json
-import re
 import requests
 import stat
 import os
@@ -12,6 +11,7 @@ from canvasindexer.models import (db, Term, Canvas, Curation, FacetList,
                                   TermCanvasAssoc, TermCurationAssoc, CrawlLog,
                                   CanvasParentMap)
 from canvasindexer.crawler.enhancer import post_job
+from canvasindexer.crawler import iiif_compat as ic
 from sqlalchemy import desc, not_
 from canvasindexer.config import Cfg
 
@@ -223,156 +223,78 @@ def get_img_compliance_level(profile):
         `profile` value from a info.json.
     """
 
-    patt_iiif = re.compile('level([0-2])\.json$')
-    patt_stan = re.compile('#level([0-2])$')
-
-    def get_from_str(s):
-        m = None
-        if 'http://iiif.io/api/image/2/' in s:
-            m = patt_iiif.search(s)
-        elif 'http://library.stanford.edu/iiif/image-api/' in s:
-            m = patt_stan.search(s)
-        if m:
-            return int(m.group(1))
-        return -1
-
-    lvl = -1
-    if type(profile) == str:
-        lvl = get_from_str(profile)
-    elif type(profile) == list:
-        for p in [x for x in profile if type(x) == str]:
-            found = get_from_str(p)
-            if found != -1:
-                lvl = found
-                break
+    lvl = ic.compliance_level(profile)
     if lvl == -1:
         log('Could not find compliance level in info.json.')
     return lvl
 
 
-def thumbnail_url(img_uri, canvas_uri, width, height, compliance_lvl,
-                  canvas_dict):
+def thumbnail_url(service_id, canvas_uri, width, height, compliance_lvl,
+                  canvas_dict, version, quality='default', fmt='jpg'):
     """ Create a URL for a thumbnail image.
     """
 
     can_uri_parts = canvas_uri.split('#xywh=')
-    fragment = 'full'
+    region = 'full'
     if len(can_uri_parts) == 2:
-        fragment = can_uri_parts[1]
+        region = can_uri_parts[1]
     if compliance_lvl >= 2:
         size = '!{},{}'.format(width, height)  # !200,200
     elif compliance_lvl == 1:
         size = '{},'.format(width)  # 200,
     elif compliance_lvl == 0:
-        if canvas_dict.get('thumbnail'):
+        thumb = ic.canvas_thumbnail(canvas_dict)
+        if thumb:
             # Special case that e.g. Getty uses. Example:
             # https://data.getty.edu/museum/api/iiif/287186/manifest.json
-            return canvas_dict.get('thumbnail')
-        else:
-            size = 'full'
+            return thumb
+        size = ic.full_size(version)
     else:
         size = '!{},{}'.format(width, height)  # compliance level unknown
-    thumb_url = img_uri.replace('full/full', '{}/{}'.format(fragment, size))
-    return thumb_url
+    return ic.image_url(service_id, region, size, quality, fmt)
 
 
 def build_canvas_doc(man, cur_can):
-    """ Given a manifest and canvas cutout dictionary, build a document
-        (OrderedDict) with all information necessary to display the cutout as
-        a search result.
+    """ Given a manifest (IIIF Presentation 2 or 3) and canvas cutout
+        dictionary, build a document (OrderedDict) with all information
+        necessary to display the cutout as a search result.
     """
 
     doc = OrderedDict()
-    doc['manifestUrl'] = man['@id']
-    doc['manifestLabel'] = man['label']
-    for seq in man.get('sequences', []):
-        canvas_index = 1
-        for man_can in seq.get('canvases', []):
-            # if man_can['@id'] in cur_can['@id']:
-            # ↑ this selects wrong pages for ID schemes like
-            # http://dcollections.lib.keio.ac.jp/ [...] NRE/110X-444-2-2/page1
-            # http://dcollections.lib.keio.ac.jp/ [...] NRE/110X-444-2-2/page10
-
-            # ↓ this should always find a match, right?
-            if man_can['@id'] == cur_can['@id'].split('#')[0]:
-                # > canvas
-                # info.json
-                if man_can['images'][0]['resource'].get('service'):
-                    service = man_can['images'][0]['resource'].get('service')
-                    url_base = service['@id']
-                #     ↑ maybe more robust than solution below?
-                else:
-                    mby_img_url = man_can['images'][0]['resource']['@id']
-                    url_base = '/'.join(mby_img_url.split('/')[0:-4])
-                #     ↑ if img resource @id in recommended format
-                #       {scheme}://{server}{/prefix}/{identifier}/
-                #       {region}/{size}/{rotation}/{quality}.
-                #       {format}
-                #       then [0:-4] cuts off /{size}/...{format}
-                info_url = '{}/info.json'.format(url_base)
-                doc['canvas'] = info_url
-                try:
-                    resp = requests_retry_session().get(info_url)
-                    info_dict = resp.json()
-                except Exception as e:
-                    log(('Could not get info.json at {}.'
-                         ' Error {}.').format(
-                        info_url,
-                        e.__class__.__name__
-                        )
-                    )
-                    info_dict =  {}
-                profile = info_dict.get('profile')
-                quality = None
-                quality_options = info_dict.get('qualities', [])
-                if 'default' in quality_options:
-                    quality = 'default'
-                elif 'native' in quality_options:
-                    quality = 'native'
-                elif len(quality_options) > 0 and \
-                     type(quality_options[0]) == str:
-                    quality = quality_options[0]
-                else:
-                    quality = 'default'
-                formad = None
-                formad_options = info_dict.get('formats', [])
-                if 'jpg' in formad_options:
-                    formad = 'jpg'
-                elif len(formad_options) > 0 and \
-                     type(formad_options[0]) == str:
-                    formad = formad_options[0]
-                else:
-                    formad = 'jpg'
-                img_url = '{}/full/full/0/{}.{}'.format(info_dict.get('@id'),
-                                                        quality,
-                                                        formad)
-
-                # > canvasId
-                doc['canvasId'] = man_can['@id']
-                # > canvasCursorIndex (CODH Cursor API specific)
-                doc['canvasCursorIndex'] = man_can.get('cursorIndex', None)
-                # > canvasLabel
-                doc['canvasLabel'] = man_can.get('label')
-                # > canvasThumbnail
-                comp_lvl = get_img_compliance_level(profile)
-                doc['canvasThumbnail'] = thumbnail_url(img_url, cur_can['@id'],
-                                                       200, 200, comp_lvl,
-                                                       man_can)
-                # > canvasIndex
-                doc['canvasIndex'] = canvas_index
-                # > fragment
-                url_parts = cur_can['@id'].split('#')
-                if len(url_parts) == 2:
-                    doc['fragment'] = url_parts[1]
-                else:
-                    doc['fragment'] = ''
-                # > metadata
-                if len(cur_can.get('metadata', [])) > 0:
-                    doc['metadata'] = cur_can['metadata']
-
-                # found the maching canvas, so there's no need to continue
-                break
-            canvas_index += 1
+    doc['manifestUrl'] = ic.get_id(man)
+    doc['manifestLabel'] = ic.label_to_str(man.get('label'))
+    cur_can_id = ic.get_id(cur_can)
+    for canvas_index, man_can in enumerate(ic.manifest_canvases(man),
+                                           start=1):
+        # exact match; substring matching picks wrong pages for ID schemes
+        # like .../page1 vs .../page10
+        if ic.get_id(man_can) != cur_can_id.split('#')[0]:
+            continue
+        img = ic.canvas_image(man_can)
+        info_url = '{}/info.json'.format(img.service_id)
+        doc['canvas'] = info_url
+        try:
+            info_dict = requests_retry_session().get(info_url).json()
+        except Exception as e:
+            log('Could not get info.json at {}. Error {}.'.format(
+                info_url, e.__class__.__name__))
+            info_dict = {}
+        quality, fmt = ic.info_quality_format(info_dict)
+        service_id = ic.get_id(info_dict) or img.service_id
+        doc['canvasId'] = ic.get_id(man_can)
+        # CODH Cursor API specific
+        doc['canvasCursorIndex'] = man_can.get('cursorIndex', None)
+        doc['canvasLabel'] = ic.label_to_str(man_can.get('label'))
+        comp_lvl = get_img_compliance_level(info_dict.get('profile'))
+        doc['canvasThumbnail'] = thumbnail_url(service_id, cur_can_id,
+                                               200, 200, comp_lvl, man_can,
+                                               img.version, quality, fmt)
+        doc['canvasIndex'] = canvas_index
+        url_parts = cur_can_id.split('#')
+        doc['fragment'] = url_parts[1] if len(url_parts) == 2 else ''
+        if len(cur_can.get('metadata', [])) > 0:
+            doc['metadata'] = cur_can['metadata']
+        break
 
     return doc
 
@@ -564,6 +486,10 @@ def index_canvases_in_cur_selection(lo,
         log('canvas #{}'.format(cur_can_idx))
         # TODO: mby get read and include man[_can] metadata
         can_doc = build_canvas_doc(man, cur_can_dict)
+        if 'canvasId' not in can_doc:
+            log('canvas {} not found in manifest {}; skipping'.format(
+                cur_can_dict.get('@id'), can_doc.get('manifestUrl')))
+            continue
         # ↓ canvas URIs w/o fragment end with a "#"
         can_uri = '{}#{}'.format(can_doc['canvasId'], can_doc['fragment'])
         can_cur_doc = build_curation_doc(cur, activity, can_doc,

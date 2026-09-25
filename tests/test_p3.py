@@ -1,0 +1,70 @@
+CUR3 = 'https://example.org/jk/api/cur-p3'
+CUR2 = 'https://example.org/jk/api/cur-p2'
+CUR3W = 'https://example.org/jk/api/cur-p3w'
+MAN3 = 'https://example.org/iiif/p3/manifest.json'
+
+
+def _canvas(ci, where):
+    return ci.api(select='canvas', **{'from': 'canvas'}, where=where)
+
+
+def test_p3_level2_canvas(ci):
+    ci.crawl([[('Create', CUR3)]])
+    res = _canvas(ci, 'face')
+    assert res['total'] == 1
+    r = res['results'][0]
+    assert r['manifestUrl'] == MAN3
+    assert r['manifestLabel'] == 'テスト資料'
+    assert r['canvasId'] == 'https://example.org/iiif/p3/canvas/1'
+    assert r['canvasLabel'] == 'p. 1'
+    assert r['canvasIndex'] == 1
+    assert r['canvas'] == 'https://example.org/iiif/image3/img1/info.json'
+    assert r['canvasThumbnail'] == ('https://example.org/iiif/image3/img1/'
+                                    '100,200,300,400/!200,200/0/default.jpg')
+
+
+def test_p3_level0_uses_canvas_thumbnail_string(ci):
+    ci.crawl([[('Create', CUR3)]])
+    r = _canvas(ci, 'hand')['results'][0]
+    assert r['canvasThumbnail'] == 'https://example.org/iiif/p3/thumbs/2.jpg'
+
+
+def test_p3_info_json_unreachable_still_builds_thumbnail(ci):
+    ci.crawl([[('Create', CUR3)]])
+    r = _canvas(ci, 'foot')['results'][0]
+    assert r['canvasLabel'] == 'p. 3'
+    assert r['canvasThumbnail'] == ('https://example.org/iiif/image3/img3/'
+                                    '10,10,50,50/!200,200/0/default.jpg')
+
+
+def test_within_p3_style_object(ci):
+    ci.crawl([[('Create', CUR3W)]])
+    r = _canvas(ci, 'eye')['results'][0]
+    assert r['manifestUrl'] == MAN3
+
+
+def test_mixed_p2_and_p3(ci):
+    ci.crawl([[('Create', CUR2), ('Create', CUR3)]])
+    res = _canvas(ci, 'face')
+    assert res['total'] == 2
+    assert {r['manifestUrl'] for r in res['results']} == {
+        'https://example.org/iiif/p2/manifest.json', MAN3}
+    curs = ci.api(select='curation', where='face')
+    assert {r['curationUrl'] for r in curs['results']} == {CUR2, CUR3}
+
+
+def test_output_curation_from_p3_has_string_labels(ci):
+    ci.crawl([[('Create', CUR3)]])
+    cur = ci.api(select='canvas', **{'from': 'canvas'}, where='face',
+                 output='curation')
+    sel = cur['selections'][0]
+    assert sel['within']['@id'] == MAN3
+    assert sel['within']['label'] == 'テスト資料'
+    assert sel['members'][0]['label'] == 'p. 1'
+
+
+def test_p2_level0_dict_thumbnail_is_string():
+    from canvasindexer.crawler.crawler import thumbnail_url
+    url = thumbnail_url('https://s/i', 'https://c/1#xywh=1,2,3,4', 200, 200,
+                        0, {'thumbnail': {'@id': 'https://t/1.jpg'}}, 2)
+    assert url == 'https://t/1.jpg'

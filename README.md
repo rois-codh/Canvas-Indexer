@@ -98,6 +98,7 @@ returns a pre generated overview of the indexed metadata facets
 * The crawler can be configured to run periodically (see [Config](#config)) or triggered manually by accessing `{base_url}/crawl`.
 * On its first run the crawler will go through an Activity Stream in its entirety, subsequent runs will only regard Activities that occured *after* the previous run.
 * In its current state the crawler indexes only the label value pairs given in a IIIF resource's [metadata](http://iiif.io/api/presentation/2.1/#metadata) property.
+* Manifests referenced by Curations may be IIIF Presentation 2 or 3; Image API 2 and 3 services are supported. Labels given as P3 language maps are output as strings (preference: none, ja, en, first).
 
 ## Bot integration
 
