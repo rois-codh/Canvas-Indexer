@@ -7,6 +7,7 @@ import os
 from collections import OrderedDict
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
+from canvasindexer import __version__
 from canvasindexer.models import (db, Term, Canvas, Curation, FacetList,
                                   TermCanvasAssoc, TermCurationAssoc, CrawlLog,
                                   CanvasParentMap)
@@ -16,6 +17,13 @@ from sqlalchemy import desc, not_
 from canvasindexer.config import Cfg
 
 cfg = Cfg()
+
+# Some IIIF servers reject the default python-requests User-Agent (e.g. HTTP
+# 403 from https://iiif.nichibun.ac.jp/IIIF/manifest/YSD/002418481.json).
+# Identify ourselves so such servers can allowlist us instead.
+USER_AGENT = ('Canvas-Indexer/{} '
+             '(+https://github.com/rois-codh/Canvas-Indexer)'
+             ).format(__version__)
 
 
 def requests_retry_session(retries=5, backoff_factor=0.2,
@@ -32,6 +40,7 @@ def requests_retry_session(retries=5, backoff_factor=0.2,
     """
 
     session = session or requests.Session()
+    session.headers.update({'User-Agent': USER_AGENT})
     retry = Retry(
         total=retries,
         read=retries,
@@ -845,7 +854,7 @@ def crawl_single(lo, cp_map, as_source):
 
     log('retrieving Activity Stream')
     try:
-        resp = requests.get(as_source)
+        resp = requests.get(as_source, headers={'User-Agent': USER_AGENT})
         # ↑ TODO: support multiple sources
         #         need for one last_crawl
         #         date per source?

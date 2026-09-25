@@ -4,6 +4,12 @@
     offers a search API.
 """
 
+# Set before any intra-package imports below: canvasindexer.crawler.crawler
+# (imported a few lines down, transitively importing
+# canvasindexer.crawler.enhancer) reads canvasindexer.__version__ at import
+# time to build its User-Agent string, while this module is still mid-import.
+__version__ = '1.0.0'
+
 import atexit
 from flask import Flask
 from flask_cors import CORS
@@ -11,9 +17,6 @@ from canvasindexer.config import Cfg
 from canvasindexer.crawler.crawler import crawl
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.interval import IntervalTrigger
-
-
-__version__ = '1.0.0'
 
 
 def create_app(**kwargs):

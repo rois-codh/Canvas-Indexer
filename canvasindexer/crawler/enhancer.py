@@ -2,11 +2,18 @@ import datetime
 import json
 import requests
 from flask import abort
+from canvasindexer import __version__
 from canvasindexer.models import db, Term, Canvas, TermCanvasAssoc, BotState
 from canvasindexer.config import Cfg
 from sqlalchemy import and_
 
 cfg = Cfg()
+
+# Keep in sync with canvasindexer.crawler.crawler.USER_AGENT; identifies bot
+# job requests the same way crawler HTTP requests are identified.
+USER_AGENT = ('Canvas-Indexer/{} '
+             '(+https://github.com/rois-codh/Canvas-Indexer)'
+             ).format(__version__)
 
 
 def log(msg):
@@ -64,7 +71,8 @@ def post_job(bot_url, callback_url):
     # send job and process response
     resp = requests.post(bot_url,
                          headers={'Accept': 'application/json',
-                                  'Content-Type': 'application/json'},
+                                  'Content-Type': 'application/json',
+                                  'User-Agent': USER_AGENT},
                          data=json.dumps(job))
     if resp.status_code != 200:
         log(('Unexpected response from bot with URL "{}". Status code: {}'
