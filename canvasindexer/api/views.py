@@ -240,7 +240,7 @@ def api():
             term_criteria.append(Term.qualifier == where_metadata_label)
 
     docs = Doc.query.join(Doc.terms).join(Assoc.term).filter(
-        *assoc_criteria, *term_criteria).all()
+        *assoc_criteria, *term_criteria).order_by(Doc.id).all()
 
     if docs:
         if select == 'curation':

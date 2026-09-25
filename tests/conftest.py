@@ -17,23 +17,35 @@ os.environ['CANVAS_INDEXER_CONFIG'] = str(_CFG_PATH)
 AS_URL = 'https://example.org/jk/as/collection.json'
 
 
-def _write_cfg(db_path, log_path):
+def _write_cfg(db_uri, log_path):
     _CFG_PATH.write_text(
         '[shared]\n'
-        'db_uri = sqlite:///{}\n'
+        'db_uri = {}\n'
         '[crawler]\n'
         'as_sources = {}\n'
         'interval = -1\n'
         'log_file = {}\n'
         '[api]\n'
         'server_url = http://localhost:5005\n'
-        'api_path = api\n'.format(db_path, AS_URL, log_path))
+        'api_path = api\n'.format(db_uri, AS_URL, log_path))
 
 
-_write_cfg(_CFG_DIR / 'init.db', _CFG_DIR / 'log.txt')
+_write_cfg('sqlite:///{}'.format(_CFG_DIR / 'init.db'), _CFG_DIR / 'log.txt')
 
 import pytest    # noqa: E402
 import responses  # noqa: E402
+from sqlalchemy import create_engine, text  # noqa: E402
+from sqlalchemy.pool import NullPool       # noqa: E402
+
+PG_URI = os.environ.get('CI_TEST_DB_URI')
+
+
+def reset_db(uri):
+    eng = create_engine(uri, poolclass=NullPool)
+    with eng.begin() as conn:
+        conn.execute(text('DROP SCHEMA public CASCADE'))
+        conn.execute(text('CREATE SCHEMA public'))
+    eng.dispose()
 
 
 def load(rel):
@@ -113,5 +125,15 @@ class CI:
 
 @pytest.fixture
 def ci(tmp_path, mock_iiif):
-    _write_cfg(tmp_path / 'index.db', tmp_path / 'log.txt')
-    return CI(mock_iiif)
+    if PG_URI:
+        reset_db(PG_URI)
+        db_uri = PG_URI
+    else:
+        db_uri = 'sqlite:///{}'.format(tmp_path / 'index.db')
+    _write_cfg(db_uri, tmp_path / 'log.txt')
+    inst = CI(mock_iiif)
+    yield inst
+    from canvasindexer.models import db
+    with inst.app.app_context():
+        db.session.remove()
+        db.engine.dispose()

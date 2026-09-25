@@ -32,6 +32,8 @@ markupsafe==3.0.2
     #   flask
     #   jinja2
     #   werkzeug
+psycopg2-binary==2.9.13
+    # via -r requirements.in
 python-dateutil==2.9.0.post0
     # via -r requirements.in
 requests==2.32.5

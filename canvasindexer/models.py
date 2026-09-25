@@ -41,8 +41,8 @@ class TermCanvasAssoc(db.Model):
 class Term(db.Model):
     __tablename__ = 'term'
     id = db.Column(db.Integer, primary_key=True)
-    term = db.Column(db.String(255))
-    qualifier = db.Column(db.String(255))
+    term = db.Column(db.UnicodeText())
+    qualifier = db.Column(db.UnicodeText())
     __table_args__ = (db.UniqueConstraint('term', 'qualifier'), )
     canvases = db.relationship('TermCanvasAssoc')
     curations = db.relationship('TermCurationAssoc')
@@ -59,7 +59,7 @@ class Canvas(db.Model):
 class Curation(db.Model):
     __tablename__ = 'curation'
     id = db.Column(db.Integer, primary_key=True)
-    curation_uri = db.Column(db.String(2048), unique=True)
+    curation_uri = db.Column(db.UnicodeText(), unique=True)
     # ↑ ID + term + m.d.typ.[1]
     json_string = db.Column(db.UnicodeText())
     terms = db.relationship('TermCurationAssoc')

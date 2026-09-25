@@ -19,12 +19,13 @@ Canvas Indexer is being developed as part of the [CODH's IIIF Curation Platform]
 ## Test
 
 * install test requirements and run the test suite: `$ pip install -r requirements-dev.txt && python -m pytest`
+* the suite defaults to SQLite; to run it against PostgreSQL instead, set `CI_TEST_DB_URI` to a PostgreSQL URI, e.g. `$ CI_TEST_DB_URI=postgresql+psycopg2://user:pass@localhost:5432/canvasindexer_test python -m pytest`
 
 ## Config
 
 section | key | default | explanation
 ------- | --- | ------- | -----------
-shared | db\_uri | sqlite:////tmp/ci\_tmp.db | a [SQLAlchemy database URI](http://docs.sqlalchemy.org/en/latest/core/engines.html#database-urls) (file system paths have to be absolute)
+shared | db\_uri | sqlite:////tmp/ci\_tmp.db | a [SQLAlchemy database URI](http://docs.sqlalchemy.org/en/latest/core/engines.html#database-urls) (file system paths have to be absolute). SQLite and PostgreSQL are supported, e.g. `postgresql://user:pass@host:5432/canvasindexer` (driver `psycopg2-binary` is included). For existing PostgreSQL databases created before this version, widen the `term` and `curation` columns:<br>`ALTER TABLE term ALTER COLUMN term TYPE text, ALTER COLUMN qualifier TYPE text;`<br>`ALTER TABLE curation ALTER COLUMN curation_uri TYPE text;`
 crawler | as\_sources | [] | comma seperated list of links to [Activity Streams](https://www.w3.org/TR/activitystreams-core/) in form of OrderedCollections
 &zwnj; | interval | 3600 | crawl interval in seconds (value <=0 deactivates automatic crawling)
 &zwnj; | log\_file | /tmp/ci\_crawl\_log.txt | file system path to where the crawling details should be logged
