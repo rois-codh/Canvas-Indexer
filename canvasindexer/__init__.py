@@ -33,7 +33,13 @@ def create_app(**kwargs):
         app.register_blueprint(pd)
 
         if app.cfg.crawler_interval() > 0:
-            crawl()
+            try:
+                crawl()
+            except Exception:
+                app.logger.exception(
+                    'Startup crawl failed; continuing to serve requests '
+                    'without a fully populated index. The scheduled crawl '
+                    'will retry.')
             scheduler = BackgroundScheduler()
             scheduler.start()
             scheduler.add_job(
@@ -42,6 +48,11 @@ def create_app(**kwargs):
                 id='crawl_job',
                 name='crawl AS with interval set in config',
                 replace_existing=True)
-            atexit.register(lambda: scheduler.shutdown())
+            atexit.register(
+                lambda: scheduler.running and scheduler.shutdown())
+            # exposed so tests (and any other caller that owns this app) can
+            # shut the scheduler down deterministically instead of relying on
+            # atexit, which only fires at process exit
+            app.scheduler = scheduler
 
         return app

@@ -17,17 +17,17 @@ os.environ['CANVAS_INDEXER_CONFIG'] = str(_CFG_PATH)
 AS_URL = 'https://example.org/jk/as/collection.json'
 
 
-def _write_cfg(db_uri, log_path):
+def _write_cfg(db_uri, log_path, interval=-1):
     _CFG_PATH.write_text(
         '[shared]\n'
         'db_uri = {}\n'
         '[crawler]\n'
         'as_sources = {}\n'
-        'interval = -1\n'
+        'interval = {}\n'
         'log_file = {}\n'
         '[api]\n'
         'server_url = http://localhost:5005\n'
-        'api_path = api\n'.format(db_uri, AS_URL, log_path))
+        'api_path = api\n'.format(db_uri, AS_URL, interval, log_path))
 
 
 _write_cfg('sqlite:///{}'.format(_CFG_DIR / 'init.db'), _CFG_DIR / 'log.txt')

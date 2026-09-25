@@ -199,6 +199,12 @@ def get_referenced(json_dict, attrib):
     """ Get a value (of an attribute in a dict) that is not included in its
         entirety but just referenced by a URI or an object with a URI as its
         id.
+
+        A response is only considered usable if it is HTTP 200 with a body
+        that parses as JSON *and* is a JSON object (dict); anything else
+        (non-200, connection errors, invalid JSON, or valid JSON that is not
+        a dict, e.g. `null` or a list) is logged and treated the same as any
+        other failure to dereference: the sentinel string '{}' is returned.
     """
 
     url = get_attrib_uri(json_dict, attrib)
@@ -206,7 +212,7 @@ def get_referenced(json_dict, attrib):
     try:
         resp = requests_retry_session().get(url)
         if resp.status_code != 200:
-            raise
+            raise Exception('HTTP {}'.format(resp.status_code))
     except Exception as e:
         log('Could not dereference resource at {}. Error {}.'.format(
             url,
@@ -215,7 +221,25 @@ def get_referenced(json_dict, attrib):
         )
         return '{}'
 
-    return resp.json()
+    try:
+        parsed = resp.json()
+    except ValueError as e:
+        log('Resource at {} did not return valid JSON. Error {}.'.format(
+            url,
+            e.__class__.__name__
+            )
+        )
+        return '{}'
+
+    if not isinstance(parsed, dict):
+        log('Resource at {} did not return a JSON object (got {}).'.format(
+            url,
+            type(parsed).__name__
+            )
+        )
+        return '{}'
+
+    return parsed
 
 
 def get_img_compliance_level(profile):
@@ -634,6 +658,10 @@ def process_curation_create(lo, cp_map, activity):
     new_canvases = 0
     log('retrieving curation {}'.format(activity['object']['@id']))
     cur_dict = get_referenced(activity, 'object')
+    if not isinstance(cur_dict, dict):
+        log('Could not retrieve curation {}; skipping.'.format(
+            activity['object'].get('@id')))
+        return new_canvases
     top_cur_doc = build_curation_doc(cur_dict, activity)
     top_entries = []
     log('going through top level metadata')
@@ -835,6 +863,10 @@ def crawl_single(lo, cp_map, as_source):
     as_oc = resp.json()
     log('start iterating over Activity Stream pages')
     as_ocp = get_referenced(as_oc, 'last')
+    if not isinstance(as_ocp, dict):
+        log('Could not retrieve the last Activity Stream page for {}; '
+            'stopping crawl for this source.'.format(as_source))
+        return
     last_crawl = db.session.query(CrawlLog).order_by(desc(CrawlLog.log_id)
                                                     ).first()
     new_canvases = 0
@@ -881,6 +913,10 @@ def crawl_single(lo, cp_map, as_source):
         if not as_ocp.get('prev', False):
             break
         as_ocp = get_referenced(as_ocp, 'prev')
+        if not isinstance(as_ocp, dict):
+            log('Could not retrieve a previous Activity Stream page for {}; '
+                'stopping crawl for this source.'.format(as_source))
+            return
 
     # persist crawl log
     crawl_log = CrawlLog(new_canvases=new_canvases,
