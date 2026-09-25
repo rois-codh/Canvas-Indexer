@@ -9,8 +9,10 @@
       logged with their real identifier instead of "None".
 """
 
+import requests
 import responses
 
+CUR2 = 'https://example.org/jk/api/cur-p2'
 CUR3 = 'https://example.org/jk/api/cur-p3'
 MAN2 = 'https://example.org/iiif/p2/manifest.json'
 MAN3 = 'https://example.org/iiif/p3/manifest.json'
@@ -22,9 +24,20 @@ def _log_text(tmp_path):
 
 def test_manifest_404_is_logged_with_status_and_url(ci, tmp_path):
     ci.rsps.replace(responses.GET, MAN2, status=404)
-    ci.crawl([[('Create', 'https://example.org/jk/api/cur-p2')]])
+    ci.crawl([[('Create', CUR2)]])
     text = _log_text(tmp_path)
     assert '404' in text
+    assert MAN2 in text
+
+
+def test_manifest_connection_error_is_logged_with_class_message_and_url(
+        ci, tmp_path):
+    ci.rsps.replace(responses.GET, MAN2,
+                    body=requests.exceptions.ConnectionError('boom'))
+    ci.crawl([[('Create', CUR2)]])
+    text = _log_text(tmp_path)
+    assert 'ConnectionError' in text
+    assert 'boom' in text
     assert MAN2 in text
 
 

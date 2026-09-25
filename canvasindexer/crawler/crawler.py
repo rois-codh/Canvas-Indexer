@@ -503,10 +503,7 @@ def log(msg):
     """
 
     timestamp = str(datetime.datetime.now()).split('.')[0]
-    # re-read the config on every call (rather than using the module-level
-    # `cfg` captured at import time) so the log file location always
-    # reflects the current config, consistent with e.g. crawl()'s db_uri
-    fn = Cfg().crawler_log_file()
+    fn = cfg.crawler_log_file()
     # make /dev/stdout usable as log file
     # https://www.bugs.python.org/issue27805
     # side note: stat.S_ISCHR(os.stat(fn).st_mode) doesn't seem to work in an

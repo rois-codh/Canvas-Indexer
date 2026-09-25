@@ -28,6 +28,27 @@ def _write_cfg(db_uri, log_path, interval=-1):
         '[api]\n'
         'server_url = http://localhost:5005\n'
         'api_path = api\n'.format(db_uri, AS_URL, interval, log_path))
+    _refresh_module_cfgs()
+
+
+def _refresh_module_cfgs():
+    """ canvasindexer.crawler.crawler and canvasindexer.crawler.enhancer each
+        cache a module-level `cfg = Cfg()` at import time (read once, then
+        reused on every log() call rather than re-parsing the config file on
+        every one of the many log() calls a crawl makes -- that would be a
+        needless cost on a production hot path). Tests, however, rewrite the
+        config file per test (different db_uri/log_file). Rebind those
+        modules' cached `cfg` here, right after writing a new config, so
+        each test's crawl() and log() calls see it -- without paying a
+        per-call Cfg() cost in production. Only touches modules already
+        imported; the first import of each naturally picks up the
+        just-written config on its own.
+    """
+    for modname in ('canvasindexer.crawler.crawler',
+                    'canvasindexer.crawler.enhancer'):
+        mod = sys.modules.get(modname)
+        if mod is not None:
+            mod.cfg = mod.Cfg()
 
 
 _write_cfg('sqlite:///{}'.format(_CFG_DIR / 'init.db'), _CFG_DIR / 'log.txt')
