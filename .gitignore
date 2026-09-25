@@ -5,3 +5,6 @@ venv
 __pycache__
 gunicorn_config.py
 config.ini
+.venv/
+.venv-legacy/
+.pytest_cache/
