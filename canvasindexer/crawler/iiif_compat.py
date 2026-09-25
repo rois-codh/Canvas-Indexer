@@ -67,17 +67,41 @@ def _service_version(service):
     return 2
 
 
+def _service_text(s):
+    return ' '.join(str(s.get(k, '')) for k in
+                    ('type', '@type', 'profile', '@context'))
+
+
+def _looks_like_image_service(s):
+    stype = s.get('type') or s.get('@type') or ''
+    text = _service_text(s)
+    return bool(
+        stype.startswith('ImageService') or
+        'iiif.io/api/image' in text or
+        'library.stanford.edu/iiif/image-api' in text or
+        _P3_LEVEL.match(str(s.get('profile', ''))))
+
+
+def _looks_like_non_image_service(s):
+    text = _service_text(s).lower()
+    return 'auth' in text or 'search' in text
+
+
 def _first_image_service(services):
     if isinstance(services, dict):
         services = [services]
-    for s in services or []:
-        if isinstance(s, dict) and get_id(s):
-            stype = s.get('type') or s.get('@type') or ''
-            if stype.startswith('ImageService') or \
-                    'iiif.io/api/image' in str(s.get('@context', '')) or \
-                    'iiif.io/api/image' in str(s.get('profile', '')) or \
-                    _P3_LEVEL.match(str(s.get('profile', ''))):
-                return s
+    candidates = [s for s in services or []
+                 if isinstance(s, dict) and get_id(s)]
+    for s in candidates:
+        if _looks_like_image_service(s):
+            return s
+    # No service clearly identifies as an Image API service (e.g. a bare
+    # {'@id': ...} with no type/profile/@context). Fall back to the first
+    # candidate that doesn't look like an auth/search service, rather than
+    # giving up and mis-splitting the resource path.
+    for s in candidates:
+        if not _looks_like_non_image_service(s):
+            return s
     return None
 
 
@@ -122,11 +146,11 @@ def canvas_thumbnail(canvas):
 
 
 def info_quality_format(info):
+    # Only the top-level `qualities` (Image API 3) is read here. Image API
+    # 2's `profile[1].qualities` lists *additional* qualities on top of the
+    # implied `default`, not a replacement for it, so it must not be merged
+    # in and preferred over `default`.
     qualities = info.get('qualities', [])
-    for extra in info.get('profile', []) if isinstance(
-            info.get('profile'), list) else []:
-        if isinstance(extra, dict):
-            qualities = qualities + extra.get('qualities', [])
     if 'default' in qualities or not qualities:
         quality = 'default'
     elif 'native' in qualities:

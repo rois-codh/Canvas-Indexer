@@ -1,3 +1,9 @@
+import copy
+
+import responses
+
+from conftest import load
+
 CUR3 = 'https://example.org/jk/api/cur-p3'
 CUR2 = 'https://example.org/jk/api/cur-p2'
 CUR3W = 'https://example.org/jk/api/cur-p3w'
@@ -68,3 +74,17 @@ def test_p2_level0_dict_thumbnail_is_string():
     url = thumbnail_url('https://s/i', 'https://c/1#xywh=1,2,3,4', 200, 200,
                         0, {'thumbnail': {'@id': 'https://t/1.jpg'}}, 2)
     assert url == 'https://t/1.jpg'
+
+
+def test_crawl_survives_malformed_canvas(ci):
+    # canvas/1 (referenced by the 'face' member) is malformed: no painting
+    # AnnotationPage/Annotation to read an image from. A crawl must not
+    # abort (and thus fail to write a CrawlLog row) just because one
+    # Manifest has one bad Canvas; it should skip that Canvas and keep
+    # indexing the others.
+    man = copy.deepcopy(load('iiif/manifest_p3.json'))
+    man['items'][0]['items'] = []
+    ci.rsps.upsert(responses.GET, MAN3, json=man)
+    ci.crawl([[('Create', CUR3)]])
+    assert _canvas(ci, 'face')['total'] == 0
+    assert _canvas(ci, 'hand')['total'] == 1

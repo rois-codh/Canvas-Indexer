@@ -270,7 +270,12 @@ def build_canvas_doc(man, cur_can):
         # like .../page1 vs .../page10
         if ic.get_id(man_can) != cur_can_id.split('#')[0]:
             continue
-        img = ic.canvas_image(man_can)
+        try:
+            img = ic.canvas_image(man_can)
+        except Exception as e:
+            log('Could not build image reference for canvas {}. Error {}.'
+               .format(ic.get_id(man_can), e.__class__.__name__))
+            break
         info_url = '{}/info.json'.format(img.service_id)
         doc['canvas'] = info_url
         try:

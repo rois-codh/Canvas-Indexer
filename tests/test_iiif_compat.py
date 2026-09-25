@@ -69,6 +69,55 @@ def test_info_quality_format():
     assert ic.info_quality_format({'formats': ['png']}) == ('default', 'png')
 
 
+def test_info_quality_format_ignores_p2_profile_extra_qualities():
+    # Image API 2's `profile[1].qualities` lists ADDITIONAL qualities beyond
+    # the implied `default`; it must not override the top-level default.
+    assert ic.info_quality_format({'profile': [
+        'http://iiif.io/api/image/2/level2.json',
+        {'qualities': ['gray', 'bitonal']}]}) == ('default', 'jpg')
+    assert ic.info_quality_format({'profile': [
+        'http://iiif.io/api/image/2/level2.json',
+        {'qualities': ['native', 'color', 'gray', 'bitonal']}]}
+        ) == ('default', 'jpg')
+    # top-level qualities is still respected
+    assert ic.info_quality_format({'qualities': ['native']}) == ('native', 'jpg')
+
+
+def test_canvas_image_p2_image_api_1_1_service():
+    # a resource @id that does not follow the {id}/{region}/{size}/{rot}/
+    # {q}.{f} pattern must not silently produce an empty service_id when the
+    # service is a recognisable (if older) IIIF Image API service.
+    can = {'@id': 'c', 'images': [{'resource': {
+        '@id': 'https://s/img.jpg',
+        'service': {
+            '@context': 'http://library.stanford.edu/iiif/image-api/1.1/context.json',
+            '@id': 'https://s/iiif/img',
+            'profile': 'http://library.stanford.edu/iiif/image-api/1.1/compliance.html#level1'}}}]}
+    ref = ic.canvas_image(can)
+    assert ref.service_id == 'https://s/iiif/img'
+    assert ref.version == 2
+
+
+def test_canvas_image_p2_bare_id_service():
+    can = {'@id': 'c', 'images': [{'resource': {
+        '@id': 'https://s/abc.jpg',
+        'service': {'@id': 'https://s/iiif/abc'}}}]}
+    ref = ic.canvas_image(can)
+    assert ref.service_id == 'https://s/iiif/abc'
+
+
+def test_canvas_image_p3_skips_auth_service_before_image_service():
+    can = {'id': 'c', 'type': 'Canvas', 'items': [{'type': 'AnnotationPage', 'items': [
+        {'type': 'Annotation', 'body': {
+            'id': 'https://h/x/full/max/0/default.jpg', 'type': 'Image',
+            'service': [
+                {'id': 'https://s/auth', 'type': 'AuthProbeService2'},
+                {'id': 'https://s/iiif/x', 'type': 'ImageService3',
+                 'profile': 'level2'}]}}]}]}
+    ref = ic.canvas_image(can)
+    assert ref.service_id == 'https://s/iiif/x'
+
+
 def test_image_url_and_full_size():
     assert ic.image_url('https://s/i', 'full', ic.full_size(3)) == 'https://s/i/full/max/0/default.jpg'
     assert ic.full_size(2) == 'full'
