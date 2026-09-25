@@ -1,0 +1,1 @@
+{"@context": "http://iiif.io/api/image/2/context.json", "@id": "https://example.org/iiif/image2/img1", "protocol": "http://iiif.io/api/image", "width": 2000, "height": 3000, "profile": ["http://iiif.io/api/image/2/level2.json", {"formats": ["jpg", "png"], "qualities": ["default", "gray"]}]}

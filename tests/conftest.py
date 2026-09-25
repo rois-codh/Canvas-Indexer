@@ -1,0 +1,117 @@
+import json
+import os
+import pathlib
+import sys
+import tempfile
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+FIX = ROOT / 'tests' / 'fixtures'
+sys.path.insert(0, str(ROOT))
+
+# Module-level Cfg() instances in canvasindexer read this at import time,
+# so it must be set before canvasindexer is imported.
+_CFG_DIR = pathlib.Path(tempfile.mkdtemp(prefix='ci-test-'))
+_CFG_PATH = _CFG_DIR / 'config.ini'
+os.environ['CANVAS_INDEXER_CONFIG'] = str(_CFG_PATH)
+
+AS_URL = 'https://example.org/jk/as/collection.json'
+
+
+def _write_cfg(db_path, log_path):
+    _CFG_PATH.write_text(
+        '[shared]\n'
+        'db_uri = sqlite:///{}\n'
+        '[crawler]\n'
+        'as_sources = {}\n'
+        'interval = -1\n'
+        'log_file = {}\n'
+        '[api]\n'
+        'server_url = http://localhost:5005\n'
+        'api_path = api\n'.format(db_path, AS_URL, log_path))
+
+
+_write_cfg(_CFG_DIR / 'init.db', _CFG_DIR / 'log.txt')
+
+import pytest    # noqa: E402
+import responses  # noqa: E402
+
+
+def load(rel):
+    return json.loads((FIX / rel).read_text())
+
+
+def make_as_pages(pages):
+    """ pages: list of pages, each a list of (activity_type, curation_id).
+        Returns (collection_dict, [page_dict, ...]) linked via prev/next.
+    """
+    n = len(pages)
+    ids = ['https://example.org/jk/as/page{}'.format(i + 1) for i in range(n)]
+    coll = load('as/collection.json')
+    coll['first']['id'] = ids[0]
+    coll['last']['id'] = ids[-1]
+    out = []
+    for i, acts in enumerate(pages):
+        page = {'type': 'OrderedCollectionPage', 'id': ids[i],
+                'partOf': AS_URL, 'orderedItems': []}
+        if i > 0:
+            page['prev'] = {'type': 'OrderedCollectionPage', 'id': ids[i - 1]}
+        if i < n - 1:
+            page['next'] = {'type': 'OrderedCollectionPage', 'id': ids[i + 1]}
+        for j, (atype, cur_id) in enumerate(acts):
+            page['orderedItems'].append({
+                '@context': 'https://www.w3.org/ns/activitystreams',
+                'id': 'act-{}-{}'.format(i, j), 'type': atype,
+                'endTime': '2026-01-0{}T00:00:0{}'.format(i + 1, j),
+                'object': {'@id': cur_id, '@type': 'cr:Curation'}})
+        out.append(page)
+    return coll, out
+
+
+CURATIONS = {
+    'https://example.org/jk/api/cur-p2': 'curations/cur_p2.json',
+    'https://example.org/jk/api/cur-p3': 'curations/cur_p3.json',
+    'https://example.org/jk/api/cur-p3w': 'curations/cur_p3_within_id.json',
+}
+STATIC = {
+    'https://example.org/iiif/p2/manifest.json': 'iiif/manifest_p2.json',
+    'https://example.org/iiif/p3/manifest.json': 'iiif/manifest_p3.json',
+    'https://example.org/iiif/image2/img1/info.json': 'iiif/info_image2_img1.json',
+    'https://example.org/iiif/image2/img2/info.json': 'iiif/info_image2_img2.json',
+    'https://example.org/iiif/image3/img1/info.json': 'iiif/info_image3_img1.json',
+    'https://example.org/iiif/image3/img2/info.json': 'iiif/info_image3_img2.json',
+}
+
+
+@pytest.fixture
+def mock_iiif():
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as rsps:
+        for url, rel in {**CURATIONS, **STATIC}.items():
+            rsps.add(responses.GET, url, json=load(rel))
+        yield rsps
+
+
+class CI:
+    def __init__(self, rsps):
+        self.rsps = rsps
+        from canvasindexer import create_app
+        self.app = create_app()
+        self.client = self.app.test_client()
+
+    def crawl(self, pages):
+        from canvasindexer.crawler.crawler import crawl
+        coll, page_dicts = make_as_pages(pages)
+        self.rsps.upsert(responses.GET, AS_URL, json=coll)
+        for p in page_dicts:
+            self.rsps.upsert(responses.GET, p['id'], json=p)
+        crawl()
+
+    def api(self, **params):
+        resp = self.client.get('/api', query_string=params)
+        assert resp.status_code == 200, resp.get_data(as_text=True)
+        return resp.get_json(force=True)
+
+
+@pytest.fixture
+def ci(tmp_path, mock_iiif):
+    _write_cfg(tmp_path / 'index.db', tmp_path / 'log.txt')
+    return CI(mock_iiif)
