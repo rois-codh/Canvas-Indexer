@@ -121,3 +121,45 @@ def test_canvas_image_p3_skips_auth_service_before_image_service():
 def test_image_url_and_full_size():
     assert ic.image_url('https://s/i', 'full', ic.full_size(3)) == 'https://s/i/full/max/0/default.jpg'
     assert ic.full_size(2) == 'full'
+
+
+def _p3_canvas(body):
+    return {'id': 'c', 'type': 'Canvas', 'items': [{
+        'type': 'AnnotationPage', 'items': [
+            {'type': 'Annotation', 'motivation': 'painting', 'body': body}]}]}
+
+
+def test_canvas_image_static_body_without_service_has_no_service_id():
+    ref = ic.canvas_image(_p3_canvas(
+        {'id': 'https://example.org/images/p1.jpg', 'type': 'Image'}))
+    assert ref.service_id is None
+    assert ref.resource_id == 'https://example.org/images/p1.jpg'
+    assert ref.version == 3
+
+
+def test_canvas_image_iiif_shaped_body_without_service_splits_path():
+    for url, base in [
+            ('https://h/iiif/x/full/full/0/default.jpg', 'https://h/iiif/x'),
+            ('https://h/iiif/x/full/max/0/default.jpg', 'https://h/iiif/x'),
+            ('https://h/p/x/0,0,10,10/!200,200/90.5/gray.png', 'https://h/p/x'),
+            ('https://h/p/x/full/pct:50/!0/color.webp', 'https://h/p/x')]:
+        assert ic.canvas_image(_p3_canvas(
+            {'id': url, 'type': 'Image'})).service_id == base, url
+
+
+def test_canvas_image_p3_specific_resource_body():
+    body = {'type': 'SpecificResource', 'source': {
+        'id': 'https://h/x/full/max/0/default.jpg', 'type': 'Image',
+        'service': [{'id': 'https://s/iiif/x', 'type': 'ImageService3',
+                     'profile': 'level1'}]}}
+    ref = ic.canvas_image(_p3_canvas(body))
+    assert ref == ic.ImageRef('https://s/iiif/x', 3,
+                              'https://h/x/full/max/0/default.jpg')
+
+
+def test_canvas_image_p3_choice_of_specific_resources():
+    body = {'type': 'Choice', 'items': [
+        {'type': 'SpecificResource',
+         'source': {'id': 'https://h/y/full/max/0/default.jpg',
+                    'type': 'Image'}}]}
+    assert ic.canvas_image(_p3_canvas(body)).service_id == 'https://h/y'

@@ -13,6 +13,9 @@ ImageRef = namedtuple('ImageRef', 'service_id version resource_id')
 _P2_LEVEL = re.compile(r'level([0-2])\.json$')
 _STANFORD_LEVEL = re.compile(r'#level([0-2])$')
 _P3_LEVEL = re.compile(r'^level([0-2])$')
+# {base}/{region}/{size}/{rotation}/{quality}.{format} (Image API request)
+_IMAGE_REQUEST = re.compile(
+    r'^(.+)/[^/]+/[^/]+/!?\d+(\.\d+)?/[^/]+\.[a-z0-9]+$')
 
 
 def get_id(obj):
@@ -105,19 +108,36 @@ def _first_image_service(services):
     return None
 
 
+def _unwrap_p3_body(body):
+    """ Reduce a P3 painting body (list, Choice, SpecificResource or any
+        nesting thereof) to the underlying content resource.
+    """
+    for _ in range(10):  # guard against pathological nesting
+        if isinstance(body, list):
+            body = body[0]
+        elif isinstance(body, dict) and body.get('type') == 'Choice':
+            body = body['items'][0]
+        elif isinstance(body, dict) and \
+                body.get('type') == 'SpecificResource' and 'source' in body:
+            body = body['source']
+        else:
+            break
+    if isinstance(body, str):
+        body = {'id': body}
+    return body
+
+
 def canvas_image(canvas):
     """ Return an ImageRef for the Canvas' first painting image.
+
+        service_id is None if the image has no Image API service and its URL
+        is not shaped like an Image API request (i.e. a plain static image).
     """
     if 'images' in canvas:  # P2
         resource = canvas['images'][0]['resource']
         default_version = 2
     else:  # P3
-        body = canvas['items'][0]['items'][0]['body']
-        if isinstance(body, list):
-            body = body[0]
-        if body.get('type') == 'Choice':
-            body = body['items'][0]
-        resource = body
+        resource = _unwrap_p3_body(canvas['items'][0]['items'][0]['body'])
         default_version = 3
     resource_id = get_id(resource)
     service = _first_image_service(resource.get('service'))
@@ -125,8 +145,8 @@ def canvas_image(canvas):
         return ImageRef(get_id(service), _service_version(service),
                         resource_id)
     # {scheme}://{server}{/prefix}/{identifier}/{region}/{size}/{rot}/{q}.{f}
-    return ImageRef('/'.join(resource_id.split('/')[0:-4]), default_version,
-                    resource_id)
+    m = _IMAGE_REQUEST.match(resource_id or '')
+    return ImageRef(m.group(1) if m else None, default_version, resource_id)
 
 
 def compliance_level(profile):

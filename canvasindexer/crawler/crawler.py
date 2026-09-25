@@ -276,24 +276,34 @@ def build_canvas_doc(man, cur_can):
             log('Could not build image reference for canvas {}. Error {}.'
                .format(ic.get_id(man_can), e.__class__.__name__))
             break
-        info_url = '{}/info.json'.format(img.service_id)
-        doc['canvas'] = info_url
-        try:
-            info_dict = requests_retry_session().get(info_url).json()
-        except Exception as e:
-            log('Could not get info.json at {}. Error {}.'.format(
-                info_url, e.__class__.__name__))
-            info_dict = {}
-        quality, fmt = ic.info_quality_format(info_dict)
-        service_id = ic.get_id(info_dict) or img.service_id
+        if img.service_id is None:
+            # plain (non-IIIF Image API) image: no info.json to fetch and no
+            # way to request a cutout, so point at the image itself
+            doc['canvas'] = img.resource_id
+        else:
+            info_url = '{}/info.json'.format(img.service_id)
+            doc['canvas'] = info_url
+            try:
+                info_dict = requests_retry_session().get(info_url).json()
+            except Exception as e:
+                log('Could not get info.json at {}. Error {}.'.format(
+                    info_url, e.__class__.__name__))
+                info_dict = {}
         doc['canvasId'] = ic.get_id(man_can)
         # CODH Cursor API specific
         doc['canvasCursorIndex'] = man_can.get('cursorIndex', None)
         doc['canvasLabel'] = ic.label_to_str(man_can.get('label'))
-        comp_lvl = get_img_compliance_level(info_dict.get('profile'))
-        doc['canvasThumbnail'] = thumbnail_url(service_id, cur_can_id,
-                                               200, 200, comp_lvl, man_can,
-                                               img.version, quality, fmt)
+        if img.service_id is None:
+            doc['canvasThumbnail'] = (ic.canvas_thumbnail(man_can) or
+                                      img.resource_id)
+        else:
+            quality, fmt = ic.info_quality_format(info_dict)
+            service_id = ic.get_id(info_dict) or img.service_id
+            comp_lvl = get_img_compliance_level(info_dict.get('profile'))
+            doc['canvasThumbnail'] = thumbnail_url(service_id, cur_can_id,
+                                                   200, 200, comp_lvl,
+                                                   man_can, img.version,
+                                                   quality, fmt)
         doc['canvasIndex'] = canvas_index
         url_parts = cur_can_id.split('#')
         doc['fragment'] = url_parts[1] if len(url_parts) == 2 else ''
@@ -489,6 +499,9 @@ def index_canvases_in_cur_selection(lo,
     new_canvases = 0
     for cur_can_idx, cur_can_dict in enumerate(canvases):
         log('canvas #{}'.format(cur_can_idx))
+        if isinstance(cur_can_dict, str):
+            # range members may be plain Canvas URIs
+            cur_can_dict = {'@id': cur_can_dict}
         # TODO: mby get read and include man[_can] metadata
         can_doc = build_canvas_doc(man, cur_can_dict)
         if 'canvasId' not in can_doc:

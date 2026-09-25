@@ -1,4 +1,5 @@
 import copy
+import re
 
 import responses
 
@@ -88,3 +89,54 @@ def test_crawl_survives_malformed_canvas(ci):
     ci.crawl([[('Create', CUR3)]])
     assert _canvas(ci, 'face')['total'] == 0
     assert _canvas(ci, 'hand')['total'] == 1
+
+
+def test_static_image_without_service_uses_image_url(ci):
+    # A non-IIIF image body (plain JPEG, no Image API service) must not be
+    # path-split into a bogus service base like "https:".
+    static = 'https://example.org/images/p1.jpg'
+    man = copy.deepcopy(load('iiif/manifest_p3.json'))
+    body = man['items'][0]['items'][0]['items'][0]['body']
+    body['id'] = static
+    del body['service']
+    ci.rsps.upsert(responses.GET, MAN3, json=man)
+    ci.crawl([[('Create', CUR3)]])
+    res = _canvas(ci, 'face')
+    assert res['total'] == 1
+    r = res['results'][0]
+    assert r['canvasThumbnail'] == static
+    assert r['canvas'] == static
+    # no mis-split "https:/<region>/..." or "https:/info.json"
+    for key in ('canvasThumbnail', 'canvas'):
+        assert not re.match(r'^https:/[^/]', r[key]), r[key]
+    assert r['canvasId'] == 'https://example.org/iiif/p3/canvas/1'
+    assert r['canvasLabel'] == 'p. 1'
+    assert r['canvasIndex'] == 1
+    assert r['fragment'] == 'xywh=100,200,300,400'
+
+
+def test_static_image_without_service_prefers_canvas_thumbnail(ci):
+    man = copy.deepcopy(load('iiif/manifest_p3.json'))
+    body = man['items'][1]['items'][0]['items'][0]['body']
+    body['id'] = 'https://example.org/images/p2.jpg'
+    body.pop('service', None)
+    ci.rsps.upsert(responses.GET, MAN3, json=man)
+    ci.crawl([[('Create', CUR3)]])
+    r = _canvas(ci, 'hand')['results'][0]
+    assert r['canvasThumbnail'] == 'https://example.org/iiif/p3/thumbs/2.jpg'
+    assert r['canvas'] == 'https://example.org/images/p2.jpg'
+
+
+def test_string_canvas_members_are_indexed(ci):
+    # Range members may be given as plain URI strings.
+    cur = copy.deepcopy(load('curations/cur_p3.json'))
+    sel = cur['selections'][0]
+    sel['canvases'] = ['https://example.org/iiif/p3/canvas/2#xywh=1,2,3,4']
+    ci.rsps.upsert(responses.GET, CUR3, json=cur)
+    ci.crawl([[('Create', CUR3)]])
+    from canvasindexer.models import Canvas, CrawlLog, db
+    with ci.app.app_context():
+        uris = {c.canvas_uri for c in db.session.query(Canvas)}
+        assert db.session.query(CrawlLog).count() == 1
+    assert 'https://example.org/iiif/p3/canvas/2#xywh=1,2,3,4' in uris
+    assert _canvas(ci, 'face')['total'] == 1
