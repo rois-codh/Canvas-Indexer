@@ -221,11 +221,17 @@ def get_referenced(json_dict, attrib):
     try:
         resp = requests_retry_session().get(url)
         if resp.status_code != 200:
-            raise Exception('HTTP {}'.format(resp.status_code))
+            log('Could not dereference resource at {}. Error HTTP {}.'.format(
+                url,
+                resp.status_code
+                )
+            )
+            return '{}'
     except Exception as e:
-        log('Could not dereference resource at {}. Error {}.'.format(
+        log('Could not dereference resource at {}. Error {}: {}.'.format(
             url,
-            e.__class__.__name__
+            e.__class__.__name__,
+            e
             )
         )
         return '{}'
@@ -497,7 +503,10 @@ def log(msg):
     """
 
     timestamp = str(datetime.datetime.now()).split('.')[0]
-    fn = cfg.crawler_log_file()
+    # re-read the config on every call (rather than using the module-level
+    # `cfg` captured at import time) so the log file location always
+    # reflects the current config, consistent with e.g. crawl()'s db_uri
+    fn = Cfg().crawler_log_file()
     # make /dev/stdout usable as log file
     # https://www.bugs.python.org/issue27805
     # side note: stat.S_ISCHR(os.stat(fn).st_mode) doesn't seem to work in an
@@ -535,7 +544,7 @@ def index_canvases_in_cur_selection(lo,
         can_doc = build_canvas_doc(man, cur_can_dict)
         if 'canvasId' not in can_doc:
             log('canvas {} not found in manifest {}; skipping'.format(
-                cur_can_dict.get('@id'), can_doc.get('manifestUrl')))
+                ic.get_id(cur_can_dict), can_doc.get('manifestUrl')))
             continue
         # ↓ canvas URIs w/o fragment end with a "#"
         can_uri = '{}#{}'.format(can_doc['canvasId'], can_doc['fragment'])

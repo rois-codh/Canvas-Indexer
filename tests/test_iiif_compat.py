@@ -83,6 +83,23 @@ def test_info_quality_format_ignores_p2_profile_extra_qualities():
     assert ic.info_quality_format({'qualities': ['native']}) == ('native', 'jpg')
 
 
+def test_info_quality_format_ignores_non_string_quality_entries():
+    # odd info.json: qualities is a list of dicts rather than strings; must
+    # not return a non-string quality, and must fall back to 'default'.
+    assert ic.info_quality_format({'qualities': [{'foo': 'bar'}]}) == (
+        'default', 'jpg')
+    assert ic.info_quality_format(
+        {'qualities': [{'foo': 'bar'}, 'native']}) == ('native', 'jpg')
+
+
+def test_info_quality_format_ignores_non_string_format_entries():
+    # odd info.json: formats is a list of non-strings (e.g. numbers); must
+    # not return a non-string format, and must fall back to 'jpg'.
+    assert ic.info_quality_format({'formats': [123]}) == ('default', 'jpg')
+    assert ic.info_quality_format({'formats': [123, 'png']}) == (
+        'default', 'png')
+
+
 def test_canvas_image_p2_image_api_1_1_service():
     # a resource @id that does not follow the {id}/{region}/{size}/{rot}/
     # {q}.{f} pattern must not silently produce an empty service_id when the

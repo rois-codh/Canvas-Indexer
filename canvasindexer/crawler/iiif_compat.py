@@ -170,14 +170,14 @@ def info_quality_format(info):
     # 2's `profile[1].qualities` lists *additional* qualities on top of the
     # implied `default`, not a replacement for it, so it must not be merged
     # in and preferred over `default`.
-    qualities = info.get('qualities', [])
+    qualities = [q for q in info.get('qualities', []) if isinstance(q, str)]
     if 'default' in qualities or not qualities:
         quality = 'default'
     elif 'native' in qualities:
         quality = 'native'
     else:
         quality = qualities[0]
-    formats = info.get('formats', [])
+    formats = [f for f in info.get('formats', []) if isinstance(f, str)]
     if 'jpg' in formats or not formats:
         fmt = 'jpg'
     else:
