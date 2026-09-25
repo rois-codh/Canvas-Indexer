@@ -40,6 +40,22 @@ from sqlalchemy.pool import NullPool       # noqa: E402
 PG_URI = os.environ.get('CI_TEST_DB_URI')
 
 
+def _db_name(uri):
+    from sqlalchemy.engine import make_url
+    return make_url(uri).database or ''
+
+
+def pytest_configure(config):
+    # reset_db drops the public schema before every test. Refuse to touch
+    # anything that does not look like a dedicated test database.
+    if PG_URI and not _db_name(PG_URI).endswith('_test'):
+        pytest.exit(
+            'Refusing to run: CI_TEST_DB_URI database "{}" does not end with '
+            '"_test". The test suite drops its public schema; point it at a '
+            'dedicated test database (e.g. canvasindexer_test).'.format(
+                _db_name(PG_URI)), returncode=4)
+
+
 def reset_db(uri):
     eng = create_engine(uri, poolclass=NullPool)
     with eng.begin() as conn:
