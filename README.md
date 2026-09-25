@@ -20,6 +20,18 @@ Canvas Indexer is being developed as part of the [CODH's IIIF Curation Platform]
 
 * install test requirements and run the test suite: `$ pip install -r requirements-dev.txt && python -m pytest`
 * the suite defaults to SQLite; to run it against PostgreSQL instead, set `CI_TEST_DB_URI` to a PostgreSQL URI, e.g. `$ CI_TEST_DB_URI=postgresql+psycopg2://user:pass@localhost:5432/canvasindexer_test python -m pytest`
+  (**warning:** the target database's `public` schema is dropped and recreated before each test; the suite refuses to run unless the database name ends with `_test`)
+
+### Upgrading an existing PostgreSQL database
+
+Earlier versions created unique constraints on `term(term, qualifier)` and `curation(curation_uri)`. PostgreSQL cannot index values larger than ~2.7 kB, so long metadata values (e.g. long Japanese descriptions) made the crawl fail with `ProgramLimitExceeded: index row size ... exceeds btree version 4 maximum 2704`. These constraints were removed (the crawler dedupes terms and curations itself). Tables are not altered automatically, so drop them in an existing database:
+
+```
+ALTER TABLE term DROP CONSTRAINT IF EXISTS term_term_qualifier_key;
+ALTER TABLE curation DROP CONSTRAINT IF EXISTS curation_curation_uri_key;
+```
+
+(SQLite databases are not affected by the size limit and need no change.)
 
 ## Config
 

@@ -43,7 +43,9 @@ class Term(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     term = db.Column(db.UnicodeText())
     qualifier = db.Column(db.UnicodeText())
-    __table_args__ = (db.UniqueConstraint('term', 'qualifier'), )
+    # No DB-level unique constraint on (term, qualifier): PostgreSQL B-tree
+    # index rows are limited to ~2.7 kB, so long metadata values could not
+    # be stored. The crawler dedupes terms via its lookup dicts instead.
     canvases = db.relationship('TermCanvasAssoc')
     curations = db.relationship('TermCurationAssoc')
 
@@ -59,7 +61,8 @@ class Canvas(db.Model):
 class Curation(db.Model):
     __tablename__ = 'curation'
     id = db.Column(db.Integer, primary_key=True)
-    curation_uri = db.Column(db.UnicodeText(), unique=True)
+    # not unique=True: see Term (B-tree row size limit); deduped by crawler
+    curation_uri = db.Column(db.UnicodeText())
     # ↑ ID + term + m.d.typ.[1]
     json_string = db.Column(db.UnicodeText())
     terms = db.relationship('TermCurationAssoc')
