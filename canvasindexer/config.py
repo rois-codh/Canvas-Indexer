@@ -35,6 +35,9 @@ class Cfg():
     def crawler_log_file(self):
         return self.cfg['crawler_log_file']
 
+    def allow_http_trigger(self):
+        return self.cfg['allow_http_trigger']
+
     def allow_orphan_canvases(self):
         return self.cfg['allow_orphan_canvases']
 
@@ -83,6 +86,7 @@ class Cfg():
         cfg['crawler_interval'] = 3600
         cfg['crawler_log_file'] = '/tmp/ci_crawl_log.txt'
         cfg['allow_orphan_canvases'] = False
+        cfg['allow_http_trigger'] = False
         cfg['server_url'] = 'http://localhost:5005'
         cfg['api_path'] = 'api'
         cfg['bot_urls'] = []
@@ -125,6 +129,9 @@ class Cfg():
             if cp['crawler'].get('allow_orphan_canvases'):
                 cfg['allow_orphan_canvases'] = cp['crawler'].getboolean(
                                                     'allow_orphan_canvases')
+            if cp['crawler'].get('allow_http_trigger'):
+                cfg['allow_http_trigger'] = cp['crawler'].getboolean(
+                                                    'allow_http_trigger')
         # Sorting of API responses
         if 'api' in cp.sections():
             if cp['api'].get('server_url'):

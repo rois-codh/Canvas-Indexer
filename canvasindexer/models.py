@@ -1,7 +1,16 @@
 from flask_sqlalchemy import SQLAlchemy
-from sqlalchemy.sql import func
+from canvasindexer.locks import index_lock
 
 db = SQLAlchemy()
+
+
+def create_tables(db_uri):
+    """ Create missing tables; one process at a time, because workers starting
+        together would otherwise race to create the same table.
+    """
+
+    with index_lock('setup', db_uri, blocking=True):
+        db.create_all()
 
 
 class TermCurationAssoc(db.Model):
@@ -101,3 +110,15 @@ class BotState(db.Model):
     bot_url = db.Column(db.String(2048), unique=True)
     waiting_job_id = db.Column(db.Integer())
     finished_canvases = db.Column(db.UnicodeText())
+
+
+class PendingCuration(db.Model):
+    """ Curations that could not be (completely) indexed and will be retried.
+    """
+
+    __tablename__ = 'pendingcuration'
+    id = db.Column(db.Integer(), autoincrement=True, primary_key=True)
+    curation_uri = db.Column(db.UnicodeText())
+    activity_json = db.Column(db.UnicodeText())
+    missing_json = db.Column(db.UnicodeText())
+    attempts = db.Column(db.Integer())

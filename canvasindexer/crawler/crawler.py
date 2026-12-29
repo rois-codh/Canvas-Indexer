@@ -1,57 +1,29 @@
 import datetime
 import dateutil.parser
 import json
-import requests
 import stat
 import os
 from collections import OrderedDict
-from requests.adapters import HTTPAdapter
-from urllib3.util.retry import Retry
-from canvasindexer import __version__
 from canvasindexer.models import (db, Term, Canvas, Curation, FacetList,
                                   TermCanvasAssoc, TermCurationAssoc, CrawlLog,
-                                  CanvasParentMap)
+                                  CanvasParentMap, PendingCuration,
+                                  create_tables)
 from canvasindexer.crawler.enhancer import post_job
 from canvasindexer.crawler import iiif_compat as ic
+from canvasindexer.crawler.fetch import (USER_AGENT, get_json,  # noqa: F401
+                                         reset_host_failures)
+from canvasindexer.locks import index_lock
 from sqlalchemy import desc, not_
 from canvasindexer.config import Cfg
 
 cfg = Cfg()
 
-# Some IIIF servers reject the default python-requests User-Agent (e.g. HTTP
-# 403 from https://iiif.nichibun.ac.jp/IIIF/manifest/YSD/002418481.json).
-# Identify ourselves so such servers can allowlist us instead.
-USER_AGENT = ('Canvas-Indexer/{} '
-             '(+https://github.com/rois-codh/Canvas-Indexer)'
-             ).format(__version__)
+# hourly retries for about a week before giving up on a curation
+MAX_ATTEMPTS = 168
 
 
-def requests_retry_session(retries=5, backoff_factor=0.2,
-                           status_forcelist=(500, 502, 504),
-                           session=None):
-    """ Method to use instead of requests.get to allow for retries during the
-        crawling process. Ideally the crawler should, outside of this method,
-        keep track of resources that could not be dereferenced, and offer some
-        kind of way to retry for those resources at a later point in time (e.g.
-        the next crawling run.
-
-        Code from and discussion at:
-        https://www.peterbe.com/plog/best-practice-with-retries-with-requests
-    """
-
-    session = session or requests.Session()
-    session.headers.update({'User-Agent': USER_AGENT})
-    retry = Retry(
-        total=retries,
-        read=retries,
-        connect=retries,
-        backoff_factor=backoff_factor,
-        status_forcelist=status_forcelist,
-    )
-    adapter = HTTPAdapter(max_retries=retry)
-    session.mount('http://', adapter)
-    session.mount('https://', adapter)
-    return session
+class CurationUnavailable(Exception):
+    pass
 
 
 def build_facet_list():
@@ -194,9 +166,9 @@ def get_attrib_uri(json_dict, attrib):
     """
 
     url = None
-    if type(json_dict[attrib]) == str:
+    if type(json_dict.get(attrib)) == str:
         url = json_dict[attrib]
-    elif type(json_dict[attrib]) == dict:
+    elif type(json_dict.get(attrib)) == dict:
         if json_dict[attrib].get('id', False):
             url = json_dict[attrib]['id']
         elif json_dict[attrib].get('@id', False):
@@ -204,57 +176,34 @@ def get_attrib_uri(json_dict, attrib):
     return url
 
 
-def get_referenced(json_dict, attrib):
+def get_referenced(json_dict, attrib, public_only=True):
     """ Get a value (of an attribute in a dict) that is not included in its
         entirety but just referenced by a URI or an object with a URI as its
         id.
 
-        A response is only considered usable if it is HTTP 200 with a body
-        that parses as JSON *and* is a JSON object (dict); anything else
-        (non-200, connection errors, invalid JSON, or valid JSON that is not
-        a dict, e.g. `null` or a list) is logged and treated the same as any
-        other failure to dereference: the sentinel string '{}' is returned.
+        Returns the sentinel string '{}' (and logs why) unless the response
+        is HTTP 200 with a JSON object as its body.
     """
 
     url = get_attrib_uri(json_dict, attrib)
-
     try:
-        resp = requests_retry_session().get(url)
-        if resp.status_code != 200:
-            log('Could not dereference resource at {}. Error HTTP {}.'.format(
-                url,
-                resp.status_code
-                )
-            )
-            return '{}'
+        parsed = get_json(url, public_only=public_only)
     except Exception as e:
         log('Could not dereference resource at {}. Error {}: {}.'.format(
-            url,
-            e.__class__.__name__,
-            e
-            )
-        )
+            url, e.__class__.__name__, e))
         return '{}'
-
-    try:
-        parsed = resp.json()
-    except ValueError as e:
-        log('Resource at {} did not return valid JSON. Error {}.'.format(
-            url,
-            e.__class__.__name__
-            )
-        )
-        return '{}'
-
     if not isinstance(parsed, dict):
         log('Resource at {} did not return a JSON object (got {}).'.format(
-            url,
-            type(parsed).__name__
-            )
-        )
+            url, type(parsed).__name__))
         return '{}'
-
     return parsed
+
+
+def metadata_list(doc):
+    """ A document's `metadata`, or [] if it is missing or not a list. """
+
+    metadata = doc.get('metadata')
+    return metadata if isinstance(metadata, list) else []
 
 
 def get_img_compliance_level(profile):
@@ -323,7 +272,9 @@ def build_canvas_doc(man, cur_can):
             info_url = '{}/info.json'.format(img.service_id)
             doc['canvas'] = info_url
             try:
-                info_dict = requests_retry_session().get(info_url).json()
+                info_dict = get_json(info_url)
+                if not isinstance(info_dict, dict):
+                    raise ValueError('not a JSON object')
             except Exception as e:
                 log('Could not get info.json at {}. Error {}.'.format(
                     info_url, e.__class__.__name__))
@@ -346,7 +297,7 @@ def build_canvas_doc(man, cur_can):
         doc['canvasIndex'] = canvas_index
         url_parts = cur_can_id.split('#')
         doc['fragment'] = url_parts[1] if len(url_parts) == 2 else ''
-        if len(cur_can.get('metadata', [])) > 0:
+        if metadata_list(cur_can):
             doc['metadata'] = cur_can['metadata']
         break
 
@@ -365,7 +316,7 @@ def build_curation_doc(cur, activity, canvas_doc=None, cur_can_idx=None):
 
     doc = OrderedDict()
     doc['curationUrl'] = cur['@id']
-    doc['curationLabel'] = cur['label']
+    doc['curationLabel'] = cur.get('label')
     if canvas_doc:
         doc['curationThumbnail'] = canvas_doc['canvasThumbnail']
     else:
@@ -604,7 +555,7 @@ def index_canvases_in_cur_selection(lo,
 
         # canvas metadata
         log('going through canvas level metadata')
-        for can_md in cur_can_dict.get('metadata', []) + [cfg.e_term()]:
+        for can_md in metadata_list(cur_can_dict) + [cfg.e_term()]:
             can_term = build_qualifier_tuple(can_md)
             if not can_term[1]:
                 # don't allow empty values
@@ -666,22 +617,55 @@ def index_canvases_in_cur_selection(lo,
     return new_canvases
 
 
-def process_curation_create(lo, cp_map, activity):
+def same_document(uri_a, uri_b):
+    """ Compare document URIs, ignoring http/https and a trailing slash. """
+
+    if not isinstance(uri_a, str) or not isinstance(uri_b, str):
+        return False
+    return (uri_a.split('://', 1)[-1].rstrip('/') ==
+            uri_b.split('://', 1)[-1].rstrip('/'))
+
+
+def fetch_curation(activity):
+    """ Retrieve the curation an activity is about and all Manifests it uses.
+
+        Returns (curation, {manifest URI: manifest}, [missing manifest URIs]).
+        Raises CurationUnavailable if the curation itself is not usable.
+    """
+
+    cur_uri = get_attrib_uri(activity, 'object')
+    log('retrieving curation {}'.format(cur_uri))
+    cur_dict = get_referenced(activity, 'object')
+    if not isinstance(cur_dict, dict):
+        raise CurationUnavailable('could not be retrieved')
+    if not same_document(cur_uri, cur_dict.get('@id')):
+        # would be indexed under (and could pose as) a different curation
+        raise CurationUnavailable('has a different @id: {}'.format(
+            cur_dict.get('@id')))
+    manifests = {}
+    missing = []
+    for ran in cur_dict.get('selections') or []:
+        man_uri = get_attrib_uri(ran, 'within')
+        if not man_uri or man_uri in manifests or man_uri in missing:
+            continue
+        man = get_referenced(ran, 'within')
+        if isinstance(man, dict):
+            manifests[man_uri] = man
+        else:
+            missing.append(man_uri)
+    return cur_dict, manifests, missing
+
+
+def process_curation_create(lo, cp_map, activity, cur_dict, manifests):
     """ Process a create activity that has a cr:Curation as its object.
     """
 
     new_canvases = 0
-    log('retrieving curation {}'.format(activity['object']['@id']))
-    cur_dict = get_referenced(activity, 'object')
-    if not isinstance(cur_dict, dict):
-        log('Could not retrieve curation {}; skipping.'.format(
-            activity['object'].get('@id')))
-        return new_canvases
     top_cur_doc = build_curation_doc(cur_dict, activity)
     top_entries = []
     log('going through top level metadata')
     # curation metadata
-    for cur_md in cur_dict.get('metadata', []) + [cfg.e_term()]:
+    for cur_md in metadata_list(cur_dict) + [cfg.e_term()]:
         top_term = build_qualifier_tuple(cur_md)
         if not top_term[1]:
             # don't allow empty values
@@ -734,10 +718,9 @@ def process_curation_create(lo, cp_map, activity):
 
     top_state = {'done': False}
     log('entering ranges')
-    for ran in cur_dict.get('selections', []):
-        # Manifest is the same for all Canvases ahead, so get it now
-        man = get_referenced(ran, 'within')
-        if man == '{}':
+    for ran in cur_dict.get('selections') or []:
+        man = manifests.get(get_attrib_uri(ran, 'within'))
+        if man is None:
             # if the manifest can not be accessed, skip this range
             continue
         todo = len(ran.get('members', []) + ran.get('canvases', []))
@@ -778,7 +761,6 @@ def process_curation_delete(cp_map, activity):
         db.session.query(Curation).filter(
                 Curation.id == cur_db.id
                 ).delete()
-    db.session.commit()
 
     # delete orphaned Canvases if configured
     if not cfg.allow_orphan_canvases() and \
@@ -788,16 +770,18 @@ def process_curation_delete(cp_map, activity):
             try:
                 cp_map['upward'][can_uri].remove(cur_uri)
                 cp_map['downward'][cur_uri].remove(can_uri)
-            except ValueError as e:
+            except (KeyError, ValueError):
                 log(('tried to delete parent entry {} for canvas {} but co'
                      'uld not find it in the canvas parent map'
                      ).format(cur_uri, can_uri))
-            if len(cp_map['upward'][can_uri]) == 0:
+            if len(cp_map['upward'].get(can_uri, [])) == 0:
                 log(('deleting canvas record {} and all term associations belo'
                      'nging to it because it was orphaned').format(can_uri))
                 can_db = db.session.query(Canvas).filter(
                             Canvas.canvas_uri == can_uri
                             ).first()
+                if can_db is None:
+                    continue
                 db.session.query(TermCanvasAssoc).filter(
                         TermCanvasAssoc.canvas_id == can_db.id
                         ).delete()
@@ -854,30 +838,141 @@ def get_lookup_dict():
     return lo
 
 
+def restore_parents(cp_map, cur_uri, canvases):
+    """ Undo changes to a curation's entries in the canvas parent map.
+        canvases is its former list of canvases, None if it had no entry.
+    """
+
+    for can_uri in cp_map['downward'].pop(cur_uri, []):
+        parents = cp_map['upward'].get(can_uri, [])
+        if cur_uri in parents:
+            parents.remove(cur_uri)
+    if canvases is not None:
+        cp_map['downward'][cur_uri] = canvases
+        for can_uri in canvases:
+            parents = cp_map['upward'].setdefault(can_uri, [])
+            if cur_uri not in parents:
+                parents.append(cur_uri)
+
+
+def index_activity(lo, cp_map, activity, fetched=None, reindex=False):
+    """ Apply one Create/Update/Delete activity to the index, completely or
+        (if it raises) not at all: a curation that can't be retrieved or
+        processed keeps its present index entries.
+
+        Returns (number of new canvases, [missing manifest URIs]).
+    """
+
+    missing = []
+    new_canvases = 0
+    if activity['type'] != 'Delete':
+        cur_dict, manifests, missing = fetched or fetch_curation(activity)
+    cur_uri = get_attrib_uri(activity, 'object')
+    old_canvases = cp_map['downward'].get(cur_uri)
+    if old_canvases is not None:
+        old_canvases = list(old_canvases)
+    try:
+        if reindex or activity['type'] in ['Update', 'Delete']:
+            process_curation_delete(cp_map, activity)
+            lo.clear()
+            lo.update(get_lookup_dict())
+        if activity['type'] != 'Delete':
+            new_canvases = process_curation_create(lo, cp_map, activity,
+                                                   cur_dict, manifests)
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        restore_parents(cp_map, cur_uri, old_canvases)
+        lo.clear()
+        lo.update(get_lookup_dict())
+        raise
+    return new_canvases, missing
+
+
+def set_pending(activity, missing=None, error=None):
+    """ Remember to retry a curation in later crawls, or (without missing
+        Manifests or an error) forget about it.
+    """
+
+    cur_uri = get_attrib_uri(activity, 'object')
+    db.session.query(PendingCuration).filter(
+        PendingCuration.curation_uri == cur_uri).delete()
+    if missing or error:
+        log('will retry curation {} in later crawls: {}'.format(
+            cur_uri, error or 'missing Manifests {}'.format(missing)))
+        db.session.add(PendingCuration(
+            curation_uri=cur_uri, activity_json=json.dumps(activity),
+            missing_json=json.dumps(missing or []), attempts=0))
+    db.session.commit()
+
+
+def retry_pending(lo, cp_map, skip_ids):
+    """ Try curations again that failed (entirely or partly) in an earlier
+        crawl. Returns True if the index changed.
+    """
+
+    changed = False
+    todo = [(p.id, p.activity_json, p.missing_json)
+            for p in db.session.query(PendingCuration).all()
+            if p.id not in skip_ids]
+    for row_id, activity_json, missing_json in todo:
+        activity = json.loads(activity_json)
+        cur_uri = get_attrib_uri(activity, 'object')
+        log('retrying curation {}'.format(cur_uri))
+        try:
+            fetched = fetch_curation(activity)
+            missing = fetched[2]
+            if not missing or missing != json.loads(missing_json):
+                index_activity(lo, cp_map, activity, fetched, reindex=True)
+                changed = True
+            if not missing:
+                set_pending(activity)
+                continue
+            missing_json = json.dumps(missing)
+        except Exception as e:
+            log('curation {} failed again. Error {}: {}.'.format(
+                cur_uri, e.__class__.__name__, e))
+        row = db.session.get(PendingCuration, row_id)
+        row.missing_json = missing_json
+        row.attempts += 1
+        if row.attempts >= MAX_ATTEMPTS:
+            log('giving up on curation {} until its next update'.format(
+                cur_uri))
+            db.session.delete(row)
+        db.session.commit()
+    return changed
+
+
+def store_facet_list():
+    log('generating facet list')
+    facet_list = build_facet_list()
+    log('persisting facet list')
+    db_entry = db.session.query(FacetList).first()
+    if not db_entry:
+        db_entry = FacetList(json_string=json.dumps(facet_list))
+    else:
+        db_entry.json_string = json.dumps(facet_list)
+    db.session.add(db_entry)
+    db.session.commit()
+
+
 def crawl_single(lo, cp_map, as_source):
     """ Crawl, given a URL to an Activity Stream
     """
 
     log('retrieving Activity Stream')
+    # Taken before reading the stream: anything published while we crawl is
+    # newer than this and gets picked up next time.
+    crawl_started = datetime.datetime.utcnow()
     try:
-        resp = requests.get(as_source, headers={'User-Agent': USER_AGENT})
-        # ↑ TODO: support multiple sources
-        #         need for one last_crawl
-        #         date per source?
-    except requests.exceptions.RequestException as e:
+        as_oc = get_json(as_source, public_only=False)
+    except Exception as e:
         msg = 'Could not access Activity Stream. ({})'.format(e)
         log(msg)
         print(msg)
         return
-    if resp.status_code != 200:
-        msg = ('Could not access Activity Stream. (HTTP {})'
-              ).format(resp.status_code)
-        log(msg)
-        print(msg)
-        return
-    as_oc = resp.json()
     log('start iterating over Activity Stream pages')
-    as_ocp = get_referenced(as_oc, 'last')
+    as_ocp = get_referenced(as_oc, 'last', public_only=False)
     if not isinstance(as_ocp, dict):
         log('Could not retrieve the last Activity Stream page for {}; '
             'stopping crawl for this source.'.format(as_source))
@@ -910,24 +1005,26 @@ def crawl_single(lo, cp_map, as_source):
                     activity['object']['@type'] == 'cr:Curation' and \
                     activity['object'] not in seen_activity_objs:
                 new_activity = True
-                if activity['type'] == 'Create':
-                    new_canvases += process_curation_create(lo, cp_map,
-                                                            activity)
-                elif activity['type'] == 'Update':
-                    process_curation_delete(cp_map, activity)
-                    lo = get_lookup_dict()
-                    process_curation_create(lo, cp_map, activity)
-                    # TODO: possible to determine new canvases?
-                elif activity['type'] == 'Delete':
-                    process_curation_delete(cp_map, activity)
-                db.session.commit()
+                if activity['type'] in ['Create', 'Update', 'Delete']:
+                    try:
+                        added, missing = index_activity(lo, cp_map, activity)
+                        new_canvases += added
+                        set_pending(activity, missing=missing)
+                    except Exception as e:
+                        # one bad curation must not keep others from being
+                        # indexed
+                        log('Could not index curation {}. Error {}: {}.'
+                            .format(get_attrib_uri(activity, 'object'),
+                                    e.__class__.__name__, e))
+                        set_pending(activity, error=str(e) or
+                                    e.__class__.__name__)
                 seen_activity_objs.append(activity['object'])
             else:
                 log('skipping')
 
         if not as_ocp.get('prev', False):
             break
-        as_ocp = get_referenced(as_ocp, 'prev')
+        as_ocp = get_referenced(as_ocp, 'prev', public_only=False)
         if not isinstance(as_ocp, dict):
             log('Could not retrieve a previous Activity Stream page for {}; '
                 'stopping crawl for this source.'.format(as_source))
@@ -935,23 +1032,13 @@ def crawl_single(lo, cp_map, as_source):
 
     # persist crawl log
     crawl_log = CrawlLog(new_canvases=new_canvases,
-                         datetime=datetime.datetime.utcnow().isoformat())
+                         datetime=crawl_started.isoformat())
     db.session.add(crawl_log)
     db.session.commit()
     if new_activity:
         # call bots (if configured)
         post_bot_jobs()
-        log('generating facet list')
-        # build and persist facet list
-        facet_list = build_facet_list()
-        log('persisting facet list')
-        db_entry = db.session.query(FacetList).first()
-        if not db_entry:
-            db_entry = FacetList(json_string=json.dumps(facet_list))
-        else:
-            db_entry.json_string = json.dumps(facet_list)
-        db.session.add(db_entry)
-        db.session.commit()
+        store_facet_list()
     else:
         log('no changes. skipping generation of facet list')
 
@@ -996,27 +1083,46 @@ def crawl():
         cfg = Cfg()
         app.config['SQLALCHEMY_DATABASE_URI'] = cfg.db_uri()
         app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
+        app.config['SQLALCHEMY_ENGINE_OPTIONS'] = {'pool_pre_ping': True}
 
-        from canvasindexer.models import db
         db.init_app(app)
-        db.create_all()
-        log('- - - - - - - - - - START - - - - - - - - - -')
-        # prepare DB ID lookup structures
-        lo = get_lookup_dict()
+        create_tables(cfg.db_uri())
+        # Two crawls at once (gunicorn workers each have a scheduler) would
+        # index the same curations twice.
+        with index_lock('crawl', cfg.db_uri(), blocking=False) as acquired:
+            if not acquired:
+                log('another crawl is running; skipping this one')
+                return
+            _crawl_all(cfg)
 
-        # prepare Canvas parent map
-        cp_map_db = db.session.query(CanvasParentMap).first()
-        if cp_map_db:
-            cp_map = json.loads(cp_map_db.json_string)
-        else:
-            cp_map = {'upward':{}, 'downward':{}}
-            cp_map_db = CanvasParentMap(json_string=json.dumps(cp_map))
 
-        # crawl
+def _crawl_all(cfg):
+    log('- - - - - - - - - - START - - - - - - - - - -')
+    reset_host_failures()
+    # prepare DB ID lookup structures
+    lo = get_lookup_dict()
+
+    # prepare Canvas parent map
+    cp_map_db = db.session.query(CanvasParentMap).first()
+    if cp_map_db:
+        cp_map = json.loads(cp_map_db.json_string)
+    else:
+        cp_map = {'upward': {}, 'downward': {}}
+        cp_map_db = CanvasParentMap(json_string=json.dumps(cp_map))
+
+    try:
+        old_pending = {p.id: p.curation_uri
+                       for p in db.session.query(PendingCuration).all()}
         for as_source in cfg.as_sources():
             crawl_single(lo, cp_map, as_source)
-
-        # store Canvas parent map
+        new_ids = {p.id for p in db.session.query(PendingCuration).all()
+                   if old_pending.get(p.id) != p.curation_uri}
+        if retry_pending(lo, cp_map, skip_ids=new_ids):
+            store_facet_list()
+    finally:
+        # Curations are committed one by one, so the parent map has to be
+        # stored even if the crawl ends early.
+        db.session.rollback()
         cp_map_db.json_string = json.dumps(cp_map)
         db.session.add(cp_map_db)
         db.session.commit()

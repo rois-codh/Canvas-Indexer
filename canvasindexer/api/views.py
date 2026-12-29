@@ -400,8 +400,11 @@ def api():
 
 @pd.route('/crawl', methods=['GET'])
 def crawl_endpoint():
-    """ Crawl trigger.
+    """ Crawl trigger. Unauthenticated, so off unless enabled in the config.
     """
+
+    if not current_app.cfg.allow_http_trigger():
+        return abort(404)
 
     crawl()
 

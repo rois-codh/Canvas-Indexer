@@ -40,6 +40,7 @@ section | key | default | explanation
 shared | db\_uri | sqlite:////tmp/ci\_tmp.db | a [SQLAlchemy database URI](http://docs.sqlalchemy.org/en/latest/core/engines.html#database-urls) (file system paths have to be absolute). SQLite and PostgreSQL are supported, e.g. `postgresql://user:pass@host:5432/canvasindexer` (driver `psycopg2-binary` is included). For existing PostgreSQL databases created before this version, widen the `term` and `curation` columns:<br>`ALTER TABLE term ALTER COLUMN term TYPE text, ALTER COLUMN qualifier TYPE text;`<br>`ALTER TABLE curation ALTER COLUMN curation_uri TYPE text;`
 crawler | as\_sources | [] | comma seperated list of links to [Activity Streams](https://www.w3.org/TR/activitystreams-core/) in form of OrderedCollections
 &zwnj; | interval | 3600 | crawl interval in seconds (value <=0 deactivates automatic crawling)
+&zwnj; | allow\_http\_trigger | false | whether anyone can start a crawl by accessing `{base_url}/crawl`
 &zwnj; | log\_file | /tmp/ci\_crawl\_log.txt | file system path to where the crawling details should be logged
 &zwnj; | allow\_orphan\_canvases | false | set whether or not Canvases, that are not associated with any parent elements in the index anymore, should still appear in search results
 api | server\_url | http://localhost:5005 | URL under which Canvas Indexer can be accessed (used to set the `@id` attribute of curation format search results ([see API section](#api)) and when using tagging bots ([see bot intergration section](#bot-integration)))
@@ -107,7 +108,10 @@ returns a pre generated overview of the indexed metadata facets
 
 ## Crawler
 
-* The crawler can be configured to run periodically (see [Config](#config)) or triggered manually by accessing `{base_url}/crawl`.
+* The crawler can be configured to run periodically (see [Config](#config)) or triggered manually with `python run_crawler.py` (or by accessing `{base_url}/crawl`, if `allow_http_trigger` is set).
+* If an index already exists, it is served right after startup while the first crawl runs in the background.
+* Curations that can't be retrieved or processed, or whose Manifests can't be retrieved, keep their present index entries and are retried in later crawls (for about a week at the default interval).
+* Manifests and image information are only retrieved from publicly routable addresses.
 * On its first run the crawler will go through an Activity Stream in its entirety, subsequent runs will only regard Activities that occured *after* the previous run.
 * In its current state the crawler indexes only the label value pairs given in a IIIF resource's [metadata](http://iiif.io/api/presentation/2.1/#metadata) property.
 * Manifests referenced by Curations may be IIIF Presentation 2 or 3; Image API 2 and 3 services are supported. Labels given as P3 language maps are output as strings (preference: none, ja, en, first).

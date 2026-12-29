@@ -2,19 +2,12 @@ import datetime
 import json
 import requests
 from flask import abort
-from canvasindexer import __version__
 from canvasindexer.models import db, Term, Canvas, TermCanvasAssoc, BotState
 from canvasindexer.config import Cfg
+from canvasindexer.crawler.fetch import TIMEOUT, USER_AGENT
 from sqlalchemy import and_
 
 cfg = Cfg()
-
-# Keep in sync with canvasindexer.crawler.crawler.USER_AGENT; identifies bot
-# job requests the same way crawler HTTP requests are identified.
-USER_AGENT = ('Canvas-Indexer/{} '
-             '(+https://github.com/rois-codh/Canvas-Indexer)'
-             ).format(__version__)
-
 
 def log(msg):
     """ Write a log message.
@@ -73,7 +66,8 @@ def post_job(bot_url, callback_url):
                          headers={'Accept': 'application/json',
                                   'Content-Type': 'application/json',
                                   'User-Agent': USER_AGENT},
-                         data=json.dumps(job))
+                         data=json.dumps(job),
+                         timeout=TIMEOUT)
     if resp.status_code != 200:
         log(('Unexpected response from bot with URL "{}". Status code: {}'
              ).format(bot_url, resp.status_code))
@@ -123,9 +117,13 @@ def enhance(request):
 
     log('Received callback for job {}.'.format(job_id))
 
-    # TODO: ideally check HTTP referrer against bot url
-    #       or make Canvas Indexer dictate job id in request
-    state_db = BotState.query.filter(BotState.waiting_job_id == job_id).first()
+    # -1 marks bots we are *not* waiting for (see post_job)
+    state_db = None
+    if type(job_id) == int and job_id != -1:
+        state_db = BotState.query.filter(
+            BotState.waiting_job_id == job_id).first()
+    if state_db is None:
+        return abort(400, 'Not waiting for results of this job.')
     state_db.waiting_job_id = -1
     db.session.add(state_db)
     db.session.commit()
