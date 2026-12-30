@@ -37,7 +37,7 @@ ALTER TABLE curation DROP CONSTRAINT IF EXISTS curation_curation_uri_key;
 
 section | key | default | explanation
 ------- | --- | ------- | -----------
-shared | db\_uri | sqlite:////tmp/ci\_tmp.db | a [SQLAlchemy database URI](http://docs.sqlalchemy.org/en/latest/core/engines.html#database-urls) (file system paths have to be absolute). SQLite and PostgreSQL are supported, e.g. `postgresql://user:pass@host:5432/canvasindexer` (driver `psycopg2-binary` is included). For existing PostgreSQL databases created before this version, widen the `term` and `curation` columns:<br>`ALTER TABLE term ALTER COLUMN term TYPE text, ALTER COLUMN qualifier TYPE text;`<br>`ALTER TABLE curation ALTER COLUMN curation_uri TYPE text;`
+shared | db\_uri | sqlite:////tmp/ci\_tmp.db | a [SQLAlchemy database URI](http://docs.sqlalchemy.org/en/latest/core/engines.html#database-urls) (file system paths have to be absolute). SQLite and PostgreSQL are supported, e.g. `postgresql+psycopg2://user:pass@host:5432/canvasindexer` (this driver is included; name it explicitly, as SQLAlchemy 2.1 uses a different one for plain `postgresql://`). For existing PostgreSQL databases created before this version, widen the `term` and `curation` columns:<br>`ALTER TABLE term ALTER COLUMN term TYPE text, ALTER COLUMN qualifier TYPE text;`<br>`ALTER TABLE curation ALTER COLUMN curation_uri TYPE text;`
 crawler | as\_sources | [] | comma seperated list of links to [Activity Streams](https://www.w3.org/TR/activitystreams-core/) in form of OrderedCollections
 &zwnj; | interval | 3600 | crawl interval in seconds (value <=0 deactivates automatic crawling)
 &zwnj; | allow\_http\_trigger | false | whether anyone can start a crawl by accessing `{base_url}/crawl`
