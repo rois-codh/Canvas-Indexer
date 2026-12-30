@@ -10,19 +10,40 @@ Canvas Indexer is being developed as part of the [CODH's IIIF Curation Platform]
 [2] The crawler currently only looks for canvases within them (and not, for example, sc:Manifests) and the search API offers dedicated parameters.  
 [3] The crawling process implements the [IIIF Change Discovery API 0.1](http://preview.iiif.io/api/discovery/api/discovery/0.1/) and extending the indexing mechanism and search API to support IIIF documents within Activity Streams *in general* (or at least sc:Manifests for a first step) should be straightforward.
 
+Canvas Indexer was originally developed at [IllDepence/Canvas-Indexer](https://github.com/IllDepence/Canvas-Indexer). Development continues in [this repository](https://github.com/rois-codh/Canvas-Indexer).
+
 ## Setup
 
-* create virtual environment: `$ python3 -m venv venv`
+* create virtual environment: `$ python3.12 -m venv venv`
 * activate virtual environment: `$ source venv/bin/activate`
 * install requirements: `$ pip install -r requirements.txt`
+
+## Test
+
+* install test requirements and run the test suite: `$ pip install -r requirements-dev.txt && python -m pytest`
+* the suite defaults to SQLite; to run it against PostgreSQL instead, set `CI_TEST_DB_URI` to a PostgreSQL URI, e.g. `$ CI_TEST_DB_URI=postgresql+psycopg2://user:pass@localhost:5432/canvasindexer_test python -m pytest`
+  (**warning:** the target database's `public` schema is dropped and recreated before each test; the suite refuses to run unless the database name ends with `_test`)
+
+### Upgrading an existing PostgreSQL database
+
+Earlier versions created unique constraints on `term(term, qualifier)` and `curation(curation_uri)`. PostgreSQL cannot index values larger than ~2.7 kB, so long metadata values (e.g. long Japanese descriptions) made the crawl fail with `ProgramLimitExceeded: index row size ... exceeds btree version 4 maximum 2704`. These constraints were removed (the crawler dedupes terms and curations itself). Tables are not altered automatically, so drop them in an existing database:
+
+```
+ALTER TABLE term DROP CONSTRAINT IF EXISTS term_term_qualifier_key;
+ALTER TABLE curation DROP CONSTRAINT IF EXISTS curation_curation_uri_key;
+```
+
+(SQLite databases are not affected by the size limit and need no change.)
 
 ## Config
 
 section | key | default | explanation
 ------- | --- | ------- | -----------
-shared | db\_uri | sqlite:////tmp/ci\_tmp.db | a [SQLAlchemy database URI](http://docs.sqlalchemy.org/en/latest/core/engines.html#database-urls) (file system paths have to be absolute)
+shared | db\_uri | sqlite:////tmp/ci\_tmp.db | a [SQLAlchemy database URI](http://docs.sqlalchemy.org/en/latest/core/engines.html#database-urls) (file system paths have to be absolute). SQLite and PostgreSQL are supported, e.g. `postgresql+psycopg2://user:pass@host:5432/canvasindexer` (this driver is included; name it explicitly, as SQLAlchemy 2.1 uses a different one for plain `postgresql://`). For existing PostgreSQL databases created before this version, widen the `term` and `curation` columns:<br>`ALTER TABLE term ALTER COLUMN term TYPE text, ALTER COLUMN qualifier TYPE text;`<br>`ALTER TABLE curation ALTER COLUMN curation_uri TYPE text;`
 crawler | as\_sources | [] | comma seperated list of links to [Activity Streams](https://www.w3.org/TR/activitystreams-core/) in form of OrderedCollections
 &zwnj; | interval | 3600 | crawl interval in seconds (value <=0 deactivates automatic crawling)
+&zwnj; | allow\_http\_trigger | false | whether anyone can start a crawl by accessing `{base_url}/crawl`
+&zwnj; | allow\_private\_addresses | false | whether Manifests etc. may be retrieved from private network addresses. Servers named in `as_sources` are always allowed.
 &zwnj; | log\_file | /tmp/ci\_crawl\_log.txt | file system path to where the crawling details should be logged
 &zwnj; | allow\_orphan\_canvases | false | set whether or not Canvases, that are not associated with any parent elements in the index anymore, should still appear in search results
 api | server\_url | http://localhost:5005 | URL under which Canvas Indexer can be accessed (used to set the `@id` attribute of curation format search results ([see API section](#api)) and when using tagging bots ([see bot intergration section](#bot-integration)))
@@ -90,9 +111,13 @@ returns a pre generated overview of the indexed metadata facets
 
 ## Crawler
 
-* The crawler can be configured to run periodically (see [Config](#config)) or triggered manually by accessing `{base_url}/crawl`.
+* The crawler can be configured to run periodically (see [Config](#config)) or triggered manually with `python run_crawler.py` (or by accessing `{base_url}/crawl`, if `allow_http_trigger` is set).
+* If an index already exists, it is served right after startup while the first crawl runs in the background.
+* Curations that can't be retrieved or processed, or whose Manifests can't be retrieved, keep their present index entries and are retried in later crawls (for about a week at the default interval).
+* Manifests and image information are only retrieved from publicly routable addresses and the servers named in `as_sources` (see `allow_private_addresses` in [Config](#config)).
 * On its first run the crawler will go through an Activity Stream in its entirety, subsequent runs will only regard Activities that occured *after* the previous run.
 * In its current state the crawler indexes only the label value pairs given in a IIIF resource's [metadata](http://iiif.io/api/presentation/2.1/#metadata) property.
+* Manifests referenced by Curations may be IIIF Presentation 2 or 3; Image API 2 and 3 services are supported. Labels given as P3 language maps are output as strings (preference: none, ja, en, first).
 
 ## Bot integration
 

@@ -1,7 +1,16 @@
 from flask_sqlalchemy import SQLAlchemy
-from sqlalchemy.sql import func
+from canvasindexer.locks import index_lock
 
 db = SQLAlchemy()
+
+
+def create_tables(db_uri):
+    """ Create missing tables; one process at a time, because workers starting
+        together would otherwise race to create the same table.
+    """
+
+    with index_lock('setup', db_uri, blocking=True):
+        db.create_all()
 
 
 class TermCurationAssoc(db.Model):
@@ -41,9 +50,11 @@ class TermCanvasAssoc(db.Model):
 class Term(db.Model):
     __tablename__ = 'term'
     id = db.Column(db.Integer, primary_key=True)
-    term = db.Column(db.String(255))
-    qualifier = db.Column(db.String(255))
-    __table_args__ = (db.UniqueConstraint('term', 'qualifier'), )
+    term = db.Column(db.UnicodeText())
+    qualifier = db.Column(db.UnicodeText())
+    # No DB-level unique constraint on (term, qualifier): PostgreSQL B-tree
+    # index rows are limited to ~2.7 kB, so long metadata values could not
+    # be stored. The crawler dedupes terms via its lookup dicts instead.
     canvases = db.relationship('TermCanvasAssoc')
     curations = db.relationship('TermCurationAssoc')
 
@@ -59,7 +70,8 @@ class Canvas(db.Model):
 class Curation(db.Model):
     __tablename__ = 'curation'
     id = db.Column(db.Integer, primary_key=True)
-    curation_uri = db.Column(db.String(2048), unique=True)
+    # not unique=True: see Term (B-tree row size limit); deduped by crawler
+    curation_uri = db.Column(db.UnicodeText())
     # ↑ ID + term + m.d.typ.[1]
     json_string = db.Column(db.UnicodeText())
     terms = db.relationship('TermCurationAssoc')
@@ -98,3 +110,15 @@ class BotState(db.Model):
     bot_url = db.Column(db.String(2048), unique=True)
     waiting_job_id = db.Column(db.Integer())
     finished_canvases = db.Column(db.UnicodeText())
+
+
+class PendingCuration(db.Model):
+    """ Curations that could not be (completely) indexed and will be retried.
+    """
+
+    __tablename__ = 'pendingcuration'
+    id = db.Column(db.Integer(), autoincrement=True, primary_key=True)
+    curation_uri = db.Column(db.UnicodeText())
+    activity_json = db.Column(db.UnicodeText())
+    missing_json = db.Column(db.UnicodeText())
+    attempts = db.Column(db.Integer())

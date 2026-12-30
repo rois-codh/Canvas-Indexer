@@ -1,0 +1,16 @@
+{
+  "@context": "http://iiif.io/api/presentation/2/context.json",
+  "@id": "https://example.org/iiif/p2/manifest.json",
+  "@type": "sc:Manifest",
+  "label": "Test Manifest P2",
+  "sequences": [{"@type": "sc:Sequence", "canvases": [
+    {"@id": "https://example.org/iiif/p2/canvas/1", "@type": "sc:Canvas", "label": "p. 1", "width": 2000, "height": 3000,
+     "images": [{"@type": "oa:Annotation", "motivation": "sc:painting", "on": "https://example.org/iiif/p2/canvas/1",
+       "resource": {"@id": "https://example.org/iiif/image2/img1/full/full/0/default.jpg", "@type": "dctypes:Image", "format": "image/jpeg",
+         "service": {"@context": "http://iiif.io/api/image/2/context.json", "@id": "https://example.org/iiif/image2/img1", "profile": "http://iiif.io/api/image/2/level2.json"}}}]},
+    {"@id": "https://example.org/iiif/p2/canvas/2", "@type": "sc:Canvas", "label": "p. 2", "width": 2000, "height": 3000,
+     "images": [{"@type": "oa:Annotation", "motivation": "sc:painting", "on": "https://example.org/iiif/p2/canvas/2",
+       "resource": {"@id": "https://example.org/iiif/image2/img2/full/full/0/default.jpg", "@type": "dctypes:Image", "format": "image/jpeg",
+         "service": {"@context": "http://iiif.io/api/image/2/context.json", "@id": "https://example.org/iiif/image2/img2", "profile": "http://iiif.io/api/image/2/level1.json"}}}]}
+  ]}]
+}

@@ -70,7 +70,8 @@ def index():
     all_terms = Term.query.all()
 
     if q:
-        canvases = Canvas.query.join('terms', 'term').filter(Term.term == q)
+        canvases = Canvas.query.join(Canvas.terms).join(
+            TermCanvasAssoc.term).filter(Term.term == q)
     else:
         canvases = all_canvases
 
@@ -191,16 +192,22 @@ def api():
         Assoc = TermCurationAssoc
 
     # filter records
-    docs = Doc.query
-    assocs = Assoc.query
-    terms = Term.query.filter(not_(Term.term == current_app.cfg.e_term()))
+    #
+    # NOTE: assoc_criteria/term_criteria hold filter expressions (rather than
+    # Query objects, which SQLAlchemy 2.0's Query.join() can no longer accept
+    # as a join target) that get applied together, in a single .filter()
+    # call, to a query that already joins Doc -> Assoc -> Term. This keeps
+    # the original semantics: the Assoc filters and the Term filters must be
+    # satisfied by the *same* Assoc/Term pair linked to a given Doc.
+    assoc_criteria = []
+    term_criteria = [not_(Term.term == current_app.cfg.e_term())]
 
     # prevent hidden metadata labels from yielding search results
     for hidden_term in current_app.cfg.facet_label_hide():
-        terms = terms.filter(not_(Term.qualifier == hidden_term))
+        term_criteria.append(not_(Term.qualifier == hidden_term))
 
     if vrom not in ['curation,canvas', 'canvas,curation']:
-        assocs = assocs.filter(Assoc.metadata_type == vrom)
+        assoc_criteria.append(Assoc.metadata_type == vrom)
     if where_agent in ['human,machine', 'machine,human']:
         # NOTE: this should actually filter for 'human' or 'machine' or
         # 'unknown', but in its current, controlled application setup there are
@@ -213,26 +220,27 @@ def api():
         # the API endpoint, however, currently limits queries to the values
         # 'human' and 'machine' *but* adds the assumption that unknown
         # agents are humans.
-        assocs = assocs.filter((Assoc.actor == 'human') |
-                               (Assoc.actor == 'unknown'))
+        assoc_criteria.append((Assoc.actor == 'human') |
+                              (Assoc.actor == 'unknown'))
     else:
-        assocs = assocs.filter(Assoc.actor == where_agent)
+        assoc_criteria.append(Assoc.actor == where_agent)
     if where:
         if fuzzy:
-            terms = terms.filter(Term.term.ilike('%{}%'.format(where)))
+            term_criteria.append(Term.term.ilike('%{}%'.format(where)))
         else:
-            terms = terms.filter(Term.term == where)
+            term_criteria.append(Term.term == where)
     elif where_metadata_label:
         if fuzzy:
-            terms = terms.filter(Term.term.ilike('%{}%'.format(
+            term_criteria.append(Term.term.ilike('%{}%'.format(
                                                           where_metadata_value
-                                                              )),
-                                 Term.qualifier == where_metadata_label)
+                                                              )))
+            term_criteria.append(Term.qualifier == where_metadata_label)
         else:
-            terms = terms.filter(Term.term == where_metadata_value,
-                                 Term.qualifier == where_metadata_label)
+            term_criteria.append(Term.term == where_metadata_value)
+            term_criteria.append(Term.qualifier == where_metadata_label)
 
-    docs = docs.join(assocs).join(terms).all()
+    docs = Doc.query.join(Doc.terms).join(Assoc.term).filter(
+        *assoc_criteria, *term_criteria).order_by(Doc.id).all()
 
     if docs:
         if select == 'curation':
@@ -392,8 +400,11 @@ def api():
 
 @pd.route('/crawl', methods=['GET'])
 def crawl_endpoint():
-    """ Crawl trigger.
+    """ Crawl trigger. Unauthenticated, so off unless enabled in the config.
     """
+
+    if not current_app.cfg.allow_http_trigger():
+        return abort(404)
 
     crawl()
 

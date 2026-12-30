@@ -1,0 +1,8 @@
+flask>=3.1
+flask-cors>=6.0
+flask-sqlalchemy>=3.1
+sqlalchemy>=2.0
+apscheduler>=3.11,<4
+python-dateutil
+requests>=2.32
+psycopg2-binary>=2.9.10
