@@ -8,7 +8,7 @@
 # (imported a few lines down, transitively importing
 # canvasindexer.crawler.enhancer) reads canvasindexer.__version__ at import
 # time to build its User-Agent string, while this module is still mid-import.
-__version__ = '1.0.0'
+__version__ = '2.0.0'
 
 import atexit
 import datetime
