@@ -10,6 +10,8 @@ Canvas Indexer is being developed as part of the [CODH's IIIF Curation Platform]
 [2] The crawler currently only looks for canvases within them (and not, for example, sc:Manifests) and the search API offers dedicated parameters.  
 [3] The crawling process implements the [IIIF Change Discovery API 0.1](http://preview.iiif.io/api/discovery/api/discovery/0.1/) and extending the indexing mechanism and search API to support IIIF documents within Activity Streams *in general* (or at least sc:Manifests for a first step) should be straightforward.
 
+Canvas Indexer was originally developed at [IllDepence/Canvas-Indexer](https://github.com/IllDepence/Canvas-Indexer). Development continues in [this repository](https://github.com/rois-codh/Canvas-Indexer).
+
 ## Setup
 
 * create virtual environment: `$ python3.12 -m venv venv`
