@@ -4,6 +4,7 @@ import json
 import stat
 import os
 from collections import OrderedDict
+from urllib.parse import urlsplit
 from canvasindexer.models import (db, Term, Canvas, Curation, FacetList,
                                   TermCanvasAssoc, TermCurationAssoc, CrawlLog,
                                   CanvasParentMap, PendingCuration,
@@ -176,7 +177,23 @@ def get_attrib_uri(json_dict, attrib):
     return url
 
 
-def get_referenced(json_dict, attrib, public_only=True):
+def is_public_only(url):
+    """ Whether url may only be retrieved from a publicly routable address.
+        Not if it is on a server named in as_sources: curations are usually
+        on the same one as the Activity Stream, possibly within a LAN.
+    """
+
+    def server(u):
+        parts = urlsplit(u)
+        return parts.scheme, parts.netloc
+
+    if cfg.allow_private_addresses():
+        return False
+    return not isinstance(url, str) or server(url) not in [
+        server(source) for source in cfg.as_sources()]
+
+
+def get_referenced(json_dict, attrib, public_only=None):
     """ Get a value (of an attribute in a dict) that is not included in its
         entirety but just referenced by a URI or an object with a URI as its
         id.
@@ -187,6 +204,8 @@ def get_referenced(json_dict, attrib, public_only=True):
 
     url = get_attrib_uri(json_dict, attrib)
     try:
+        if public_only is None:
+            public_only = is_public_only(url)
         parsed = get_json(url, public_only=public_only)
     except Exception as e:
         log('Could not dereference resource at {}. Error {}: {}.'.format(
@@ -272,7 +291,8 @@ def build_canvas_doc(man, cur_can):
             info_url = '{}/info.json'.format(img.service_id)
             doc['canvas'] = info_url
             try:
-                info_dict = get_json(info_url)
+                info_dict = get_json(
+                    info_url, public_only=is_public_only(info_url))
                 if not isinstance(info_dict, dict):
                     raise ValueError('not a JSON object')
             except Exception as e:

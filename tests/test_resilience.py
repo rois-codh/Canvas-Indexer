@@ -1,5 +1,7 @@
 """ Failures must neither lose curations nor block or duplicate others. """
 
+import json
+import http.server
 import datetime
 import socket
 import threading
@@ -304,6 +306,56 @@ def test_non_public_address_is_refused(server):
         fetch.get_json(url)
     assert b'GET' not in b''.join(r for r in received
                                   if isinstance(r, bytes))
+
+
+@pytest.fixture
+def intranet():
+    """ A server on a private address with an Activity Stream, one curation
+        and its Manifest. """
+    docs = {}
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = json.dumps(docs.get(self.path)).encode()
+            self.send_response(200 if self.path in docs else 404)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield 'http://127.0.0.1:{}'.format(srv.server_port), docs
+    srv.shutdown()
+    srv.server_close()
+
+
+@pytest.mark.parametrize('sources,allow,refused', [
+    (['{}/as'], False, False),                     # same server as the stream
+    (['http://127.0.0.1:1/as'], False, True),      # other port
+    (['https://example.org/as'], False, True),
+    (['https://example.org/as'], True, False),
+])
+def test_private_addresses(intranet, monkeypatch, sources, allow, refused):
+    from canvasindexer.crawler import crawler, fetch
+    base, docs = intranet
+    docs['/doc'] = {'label': 'x'}
+    fetch.reset_host_failures()
+    monkeypatch.setitem(crawler.cfg.cfg, 'as_sources',
+                        [s.format(base) for s in sources])
+    monkeypatch.setitem(crawler.cfg.cfg, 'allow_private_addresses', allow)
+    got = crawler.get_referenced({'object': base + '/doc'}, 'object')
+    assert got == ('{}' if refused else {'label': 'x'})
+
+
+def test_allow_private_addresses_is_read_from_config(tmp_path):
+    from canvasindexer.config import Cfg
+    path = tmp_path / 'c.ini'
+    path.write_text('[crawler]\ninterval = 5\n')
+    assert Cfg(str(path)).allow_private_addresses() is False
+    path.write_text('[crawler]\nallow_private_addresses = true\n')
+    assert Cfg(str(path)).allow_private_addresses() is True
 
 
 def test_silent_server_times_out_and_is_skipped(server, monkeypatch):
